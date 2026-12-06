@@ -31,6 +31,8 @@ El flujo es un grafo de [LangGraph](https://www.langchain.com/langgraph):
       │
   [remediar] ── corrección sugerida según el ecosistema (pip, npm, Maven, Go, SO…)
       │
+  [parchear] ── (opcional) aplica la corrección en una rama y abre un pull request
+      │
   [reportar] ── resumen ejecutivo del agente + informe Markdown
 ```
 
@@ -80,6 +82,18 @@ centinel scan python:3.9-slim --image
 centinel scan demo --from-json tests/fixtures/trivy_sample.json --offline --top 5
 ```
 
+### Corrección automática con pull request
+
+```bash
+# Aplica las correcciones en una rama nueva con su commit
+centinel scan ./mi-proyecto --fix
+
+# Además sube la rama y abre el pull request (requiere `gh auth login`)
+centinel scan ./mi-proyecto --open-pr
+```
+
+El agente de remediación actualiza `requirements*.txt`, `package.json` y `pom.xml`, siempre hacia la versión corregida más alta que pidan los CVE del paquete. Trabaja en una rama nueva, no toca archivos con cambios sin guardar, nunca hace force-push y deja listado lo que requiere revisión manual (paquetes del sistema operativo, dependencias transitivas o versiones definidas por propiedades de Maven). El PR incluye la tabla de CVE corregidos, su prioridad y si están en CISA KEV.
+
 El informe queda en `reports/informe.md`. El comando termina con código 1 si hay hallazgos P1, así que puede usarse como control en un pipeline de CI/CD.
 
 ### Con Docker
@@ -102,7 +116,7 @@ pytest -q
 - [x] Enriquecimiento con CISA KEV y EPSS
 - [x] Agente de priorización con reglas de seguridad
 - [x] Informe con resumen ejecutivo para gerencia y plan técnico
-- [ ] Agente de remediación que abre pull requests
+- [x] Agente de remediación que abre pull requests (pip, npm, Maven)
 - [ ] Análisis de alcance: ¿el código usa de verdad la función vulnerable?
 - [ ] Integración con Semgrep (vulnerabilidades en código propio)
 - [ ] Informe en PDF y mapeo a obligaciones de la Ley de Ciberseguridad

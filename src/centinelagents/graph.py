@@ -1,18 +1,20 @@
 """Grafo de agentes de CentinelAgents, construido con LangGraph.
 
-escanear -> enriquecer -> priorizar (agente) -> remediar -> reportar (agente)
+escanear -> enriquecer -> priorizar (agente) -> remediar -> [parchear (agente)] -> reportar (agente)
 """
 
 from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
 from .enrich import enrich
+from .fixer import FixError, apply_plan, open_pull_request, plan_fixes, pr_body
 from .llm import get_llm
 from .models import AgentReviewBatch, Finding
 from .remediation import remediate_all
@@ -46,6 +48,9 @@ class State(TypedDict, total=False):
     executive_summary: str
     report: str
     model: str | None
+    fix: bool
+    open_pr: bool
+    fix_result: dict
 
 
 def _brief(f: Finding) -> dict[str, Any]:
@@ -109,6 +114,61 @@ def remediate_node(state: State) -> State:
     return {"findings": remediate_all(state["findings"])}
 
 
+PR_PROMPT = """Eres un ingeniero de seguridad. Escribe en español, en 2 o 3 oraciones, por qué este pull request
+debe revisarse y fusionarse pronto. Usa solo los datos entregados."""
+
+
+def patch_node(state: State) -> State:
+    findings = state["findings"]
+    warnings = list(state.get("warnings", []))
+    if state.get("image") or not Path(state["target"]).is_dir():
+        warnings.append("La corrección automática solo funciona sobre un repositorio local; se omitió.")
+        return {"warnings": warnings, "fix_result": {}}
+    plan = plan_fixes(findings, state["target"])
+    result: dict = {"fixes": [f.__dict__ for f in plan.fixes], "skipped": plan.skipped, "branch": None, "pr_url": None}
+    if not plan.fixes:
+        warnings.append("No hubo correcciones automáticas aplicables.")
+        return {"warnings": warnings, "fix_result": result}
+    try:
+        branch = apply_plan(plan, state["target"])
+        result["branch"] = branch
+        if state.get("open_pr"):
+            cves = sorted({c for fx in plan.fixes for c in fx.cves})
+            summary = (
+                f"Este PR actualiza {len(plan.fixes)} dependencias para corregir {len(cves)} vulnerabilidades "
+                "priorizadas por riesgo real (CVSS, CISA KEV y EPSS)."
+            )
+            llm = get_llm()
+            if llm is not None:
+                try:
+                    data = [{"package": fx.package, "from": fx.old, "to": fx.new, "cves": fx.cves} for fx in plan.fixes]
+                    msg = llm.invoke([("system", PR_PROMPT), ("human", json.dumps(data, ensure_ascii=False))])
+                    if isinstance(msg.content, str) and msg.content.strip():
+                        summary = msg.content.strip()
+                except Exception as exc:
+                    warnings.append(f"El agente no pudo redactar el PR; se usó el texto por defecto ({exc}).")
+            title = f"fix(deps): corrige {len(cves)} vulnerabilidades ({', '.join(cves[:3])}{'…' if len(cves) > 3 else ''})"
+            result["pr_url"] = open_pull_request(state["target"], branch, title, pr_body(plan, findings, summary))
+    except FixError as exc:
+        warnings.append(f"No se pudo aplicar la corrección automática: {exc}")
+    return {"warnings": warnings, "fix_result": result}
+
+
+def _fixes_section(result: dict) -> str:
+    if not result:
+        return ""
+    lines = ["## Correcciones aplicadas por el agente", ""]
+    for fx in result.get("fixes", []):
+        lines.append(f"- `{fx['package']}` en `{fx['file']}`: {fx['old']} → {fx['new']} ({', '.join(fx['cves'])})")
+    if result.get("branch"):
+        lines.append(f"- Rama: `{result['branch']}`")
+    if result.get("pr_url"):
+        lines.append(f"- Pull request: {result['pr_url']}")
+    if result.get("skipped"):
+        lines += ["", "**Requieren revisión manual:**", ""] + [f"- {s}" for s in result["skipped"]]
+    return "\n".join(lines) + "\n"
+
+
 def _default_summary(findings: list[Finding]) -> str:
     if not findings:
         return "No se encontraron vulnerabilidades conocidas en el objetivo analizado."
@@ -150,6 +210,7 @@ def report_node(state: State) -> State:
         warnings=warnings,
         top=state.get("top", 10),
         model=state.get("model"),
+        extra=_fixes_section(state.get("fix_result") or {}),
     )
     return {"executive_summary": summary, "warnings": warnings, "report": report}
 
@@ -166,7 +227,9 @@ def build_graph():
         .add_edge("escanear", "enriquecer")
         .add_edge("enriquecer", "priorizar")
         .add_edge("priorizar", "remediar")
-        .add_edge("remediar", "reportar")
+        .add_node("parchear", patch_node)
+        .add_conditional_edges("remediar", lambda s: "parchear" if s.get("fix") else "reportar", ["parchear", "reportar"])
+        .add_edge("parchear", "reportar")
         .add_edge("reportar", END)
         .compile()
     )

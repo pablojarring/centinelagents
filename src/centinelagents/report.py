@@ -19,6 +19,7 @@ def build_report(
     warnings: list[str],
     top: int,
     model: str | None,
+    extra: str = "",
 ) -> str:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     by_priority = Counter(f.priority for f in findings)
@@ -65,6 +66,8 @@ def build_report(
             f"- **Corrección sugerida:** {f.remediation}",
             "",
         ]
+    if extra:
+        lines += [extra]
     if warnings:
         lines += ["## Advertencias", ""] + [f"- {w}" for w in warnings] + [""]
     lines += [
