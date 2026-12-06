@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "centinelagents"
+version = "0.1.0"
+description = "Agentes de IA para el triage de vulnerabilidades"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Pablo Jarrín" }]
+requires-python = ">=3.11"
+dependencies = [
+  "langgraph>=1.0",
+  "langchain>=1.0",
+  "pydantic>=2",
+  "httpx>=0.27",
+  "typer>=0.12",
+]
+
+[project.optional-dependencies]
+anthropic = ["langchain-anthropic"]
+openai = ["langchain-openai"]
+dev = ["pytest"]
+
+[project.scripts]
+centinel = "centinelagents.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

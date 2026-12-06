@@ -16,31 +16,97 @@ Los escáneres de vulnerabilidades devuelven cientos de hallazgos, y casi todos 
 4. **Corrige**: un agente propone el parche (actualizar la dependencia, cambiar la imagen base) y puede abrir un pull request.
 5. **Reporta**: genera un informe para gerencia y para el equipo técnico, con trazabilidad de cada decisión.
 
-## Arquitectura (propuesta)
+## Arquitectura
+
+El flujo es un grafo de [LangGraph](https://www.langchain.com/langgraph):
 
 ```
  repo / imagen
       │
-  [Escáner] ── Trivy, Semgrep
-      │  hallazgos (JSON)
-  [Enriquecedor] ── NVD, CISA KEV, EPSS
+  [escanear] ── Trivy
+      │  hallazgos normalizados y sin duplicados
+  [enriquecer] ── CISA KEV, FIRST EPSS
       │
-  [Agente de priorización] ── LLM + herramientas
+  [priorizar] ── puntaje de riesgo determinista + revisión del agente (LLM)
       │
-  [Agente de remediación] ── propone parche / PR
+  [remediar] ── corrección sugerida según el ecosistema (pip, npm, Maven, Go, SO…)
       │
-  [Agente de reporte] ── informe Markdown / PDF
+  [reportar] ── resumen ejecutivo del agente + informe Markdown
+```
+
+**Diseño seguro por defecto:** el agente parte de un puntaje de riesgo calculado con reglas transparentes y solo puede ajustarlo. Un CVE que está en CISA KEV nunca baja de P1, aunque el modelo lo sugiera. Sin LLM configurado, todo funciona en modo determinista.
+
+### Puntaje de riesgo (0–100)
+
+| Factor | Puntos |
+|---|---|
+| Severidad técnica (CVSS × 5) | hasta 50 |
+| Está en CISA KEV (explotación activa) | +30 |
+| Usado en campañas de ransomware | +5 |
+| Probabilidad de explotación EPSS | hasta 10 |
+| Tiene versión corregida | +5 |
+
+P1 = en KEV o ≥ 55 · P2 ≥ 40 · P3 ≥ 25 · P4 el resto.
+
+## Instalación
+
+```bash
+git clone https://github.com/pablojarring/centinelagents
+cd centinelagents
+pip install -e ".[anthropic,openai,dev]"
+```
+
+Necesitas [Trivy](https://trivy.dev) para escanear (o usa `--from-json` con un reporte ya generado).
+
+### Configurar el modelo (opcional)
+
+Copia `.env.example` a `.env`, exporta las variables y elige el modelo con el formato `proveedor:modelo`:
+
+```bash
+export CENTINEL_MODEL="anthropic:claude-sonnet-5-5"   # o openai:<modelo>
+export ANTHROPIC_API_KEY="..."
+```
+
+## Uso
+
+```bash
+# Repositorio o carpeta local
+centinel scan ./mi-proyecto
+
+# Imagen Docker
+centinel scan python:3.9-slim --image
+
+# Reporte de Trivy existente, sin consultar fuentes externas
+centinel scan demo --from-json tests/fixtures/trivy_sample.json --offline --top 5
+```
+
+El informe queda en `reports/informe.md`. El comando termina con código 1 si hay hallazgos P1, así que puede usarse como control en un pipeline de CI/CD.
+
+### Con Docker
+
+```bash
+docker build -t centinelagents .
+docker run --rm -v "$PWD:/work" -e CENTINEL_MODEL -e ANTHROPIC_API_KEY centinelagents scan /work
+```
+
+## Pruebas
+
+```bash
+pytest -q
 ```
 
 ## Roadmap
 
-- [ ] Esqueleto del proyecto (Python, CLI, Docker)
-- [ ] Integración con Trivy y normalización de hallazgos
-- [ ] Enriquecimiento con CISA KEV y EPSS
-- [ ] Agente de priorización
-- [ ] Agente de remediación con pull requests
-- [ ] Informe para gerencia y equipo técnico
-- [ ] Despliegue en Kubernetes
+- [x] Esqueleto del proyecto (Python, CLI, Docker, CI)
+- [x] Integración con Trivy y normalización de hallazgos
+- [x] Enriquecimiento con CISA KEV y EPSS
+- [x] Agente de priorización con reglas de seguridad
+- [x] Informe con resumen ejecutivo para gerencia y plan técnico
+- [ ] Agente de remediación que abre pull requests
+- [ ] Análisis de alcance: ¿el código usa de verdad la función vulnerable?
+- [ ] Integración con Semgrep (vulnerabilidades en código propio)
+- [ ] Informe en PDF y mapeo a obligaciones de la Ley de Ciberseguridad
+- [ ] Despliegue como servicio en Kubernetes
 
 ## Uso responsable
 
