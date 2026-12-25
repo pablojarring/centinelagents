@@ -86,6 +86,22 @@ def test_apply_refuses_dirty_files(repo):
         apply_plan(plan_fixes(findings(), repo), repo)
 
 
+@pytest.mark.parametrize("own", [True, False])
+def test_commit_identity(repo, monkeypatch, own):
+    # Sin identidad de git (contenedor, CI) el commit debe funcionar; con identidad, se respeta.
+    for var in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+    git(repo, "config", "user.useConfigOnly", "true")
+    if own:
+        git(repo, "config", "user.name", "Ana")
+        git(repo, "config", "user.email", "ana@example.com")
+    apply_plan(plan_fixes(findings(), repo), repo, branch="centinel/test")
+    log = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%an|%cn"], capture_output=True, text=True)
+    assert log.stdout.strip() == ("Ana|Ana" if own else "CentinelAgents|CentinelAgents")
+
+
 def test_graph_fix_and_pr(monkeypatch, repo):
     monkeypatch.setattr(graph_mod, "enrich", lambda fs, offline=False: (apply_enrichment(fs, {}, {}), []))
     monkeypatch.setattr(graph_mod, "get_llm", lambda: None)

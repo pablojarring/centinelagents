@@ -177,6 +177,17 @@ def _git(root: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
+def _commit(root: Path, message: str) -> None:
+    """Commit con la identidad del usuario. Si no hay ninguna (contenedor, CI), firma como CentinelAgents."""
+    identity: list[str] = []
+    try:
+        _git(root, "var", "GIT_AUTHOR_IDENT")
+        _git(root, "var", "GIT_COMMITTER_IDENT")
+    except FixError:
+        identity = ["-c", "user.name=CentinelAgents", "-c", "user.email=centinel@localhost"]
+    _git(root, *identity, "commit", "-q", "-m", message)
+
+
 def apply_plan(plan: FixPlan, repo_root: str | Path, branch: str | None = None, commit: bool = True) -> str | None:
     """Escribe los cambios. Con commit=True los guarda en una rama nueva y devuelve su nombre."""
     root = Path(repo_root)
@@ -197,7 +208,7 @@ def apply_plan(plan: FixPlan, repo_root: str | Path, branch: str | None = None, 
         msg = f"fix(deps): corrige {len(cves)} vulnerabilidades\n\n" + "\n".join(
             f"- {fx.package}: {fx.old} -> {fx.new} ({', '.join(fx.cves)})" for fx in plan.fixes
         )
-        _git(root, "commit", "-m", msg)
+        _commit(root, msg)
     return branch
 
 

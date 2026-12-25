@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from importlib.resources import files as package_files
 from pathlib import Path, PurePosixPath
 
-from ..fixer import FixError, _git
+from ..fixer import FixError, _commit, _git
 from .models import CodeFinding, Edit, Rejected, SourceFile
 from .rules import find_secrets, scan_file
 
@@ -227,7 +227,7 @@ def apply_in_worktree(contents: dict[str, str], repo: str | Path, message: str, 
                 tail = "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-15:])
                 raise FixError(f"Las pruebas fallaron con los cambios (código {proc.returncode}); no se creó la rama.\n{tail}")
             tests = f"pasaron: `{test_cmd}`"
-        _git(tree, "commit", "-q", "-m", message)
+        _commit(tree, message)
         committed = True
         return branch, tests
     finally:
