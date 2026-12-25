@@ -15,7 +15,7 @@ from typing_extensions import TypedDict
 
 from .enrich import enrich
 from .fixer import FixError, apply_plan, open_pull_request, plan_fixes, pr_body
-from .llm import get_llm
+from .llm import get_llm, structured, text_of
 from .models import AgentReviewBatch, Finding
 from .remediation import remediate_all
 from .report import build_report
@@ -91,7 +91,7 @@ def prioritize_node(state: State) -> State:
     top = findings[: state.get("top", 10)]
     if llm is not None and top:
         try:
-            reviewer = llm.with_structured_output(AgentReviewBatch)
+            reviewer = structured(llm, AgentReviewBatch)
             result: AgentReviewBatch = reviewer.invoke(
                 [
                     ("system", PRIORITIZER_PROMPT),
@@ -143,8 +143,7 @@ def patch_node(state: State) -> State:
                 try:
                     data = [{"package": fx.package, "from": fx.old, "to": fx.new, "cves": fx.cves} for fx in plan.fixes]
                     msg = llm.invoke([("system", PR_PROMPT), ("human", json.dumps(data, ensure_ascii=False))])
-                    if isinstance(msg.content, str) and msg.content.strip():
-                        summary = msg.content.strip()
+                    summary = text_of(msg) or summary
                 except Exception as exc:
                     warnings.append(f"El agente no pudo redactar el PR; se usó el texto por defecto ({exc}).")
             title = f"fix(deps): corrige {len(cves)} vulnerabilidades ({', '.join(cves[:3])}{'…' if len(cves) > 3 else ''})"
@@ -198,9 +197,7 @@ def report_node(state: State) -> State:
                 "fixable": sum(f.has_fix for f in findings),
             }
             msg = llm.invoke([("system", SUMMARY_PROMPT), ("human", json.dumps(data, ensure_ascii=False))])
-            content = msg.content if isinstance(msg.content, str) else str(msg.content)
-            if content.strip():
-                summary = content.strip()
+            summary = text_of(msg) or summary
         except Exception as exc:
             warnings.append(f"El agente de reporte falló; se usó el resumen determinista ({exc}).")
     report = build_report(

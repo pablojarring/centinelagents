@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import os
 
+# Incluye los tokens de razonamiento de los modelos que piensan antes de responder.
+MAX_TOKENS = 16000
+
 
 def get_llm():
     model = os.getenv("CENTINEL_MODEL", "").strip()
@@ -15,4 +18,18 @@ def get_llm():
         return None
     from langchain.chat_models import init_chat_model
 
-    return init_chat_model(model, temperature=0)
+    # Sin `temperature`: los modelos actuales de Anthropic rechazan valores distintos del predeterminado.
+    return init_chat_model(model, max_tokens=MAX_TOKENS)
+
+
+def structured(llm, schema):
+    """Salida estructurada por JSON schema: el modo por llamada a herramienta forzada falla en modelos recientes."""
+    return llm.with_structured_output(schema, method="json_schema")
+
+
+def text_of(message) -> str:
+    """Texto de una respuesta, sin los bloques de razonamiento."""
+    content = message.content
+    if isinstance(content, str):
+        return content.strip()
+    return "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text").strip()

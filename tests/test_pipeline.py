@@ -55,7 +55,7 @@ def test_graph_deterministic_report(monkeypatch):
 class FakeLLM:
     """LLM falso: el agente intenta bajar Log4Shell a P3 y la regla KEV debe impedirlo."""
 
-    def with_structured_output(self, schema):
+    def with_structured_output(self, schema, method):
         outer = self
 
         class Runner:
@@ -83,3 +83,24 @@ def test_graph_with_agent_respects_kev_rule(monkeypatch):
     assert by_cve["CVE-2023-32681"].priority == "P2"
     assert by_cve["CVE-2023-32681"].rationale == "Afecta credenciales de proxy."
     assert state["executive_summary"] == "Resumen generado por el agente."
+
+
+def test_llm_request_works_with_current_models(monkeypatch):
+    """Regresión: `temperature` y la llamada a herramienta forzada son rechazadas por los modelos actuales."""
+    import langchain.chat_models as chat_models
+
+    from centinelagents.llm import get_llm, structured, text_of
+
+    seen = {}
+    monkeypatch.setenv("CENTINEL_MODEL", "anthropic:modelo")
+    monkeypatch.setattr(chat_models, "init_chat_model", lambda model, **kw: seen.update(kw) or FakeLLM())
+    llm = get_llm()
+    assert "temperature" not in seen and seen["max_tokens"] >= 16000
+
+    class Spy:
+        def with_structured_output(self, schema, **kw):
+            return kw
+
+    assert structured(Spy(), AgentReviewBatch) == {"method": "json_schema"}
+    message = type("M", (), {"content": [{"type": "thinking", "thinking": "x"}, {"type": "text", "text": " hola "}]})()
+    assert text_of(message) == "hola" and text_of(llm.invoke([])) == "Resumen generado por el agente."

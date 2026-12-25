@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "centinelagents"
-version = "0.1.0"
-description = "Agentes de IA para el triage de vulnerabilidades"
+version = "0.2.0"
+description = "Enjambre de agentes de IA que audita código, prioriza vulnerabilidades y prepara la migración poscuántica"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Pablo Jarrín" }]
@@ -22,7 +22,8 @@ dependencies = [
 [project.optional-dependencies]
 anthropic = ["langchain-anthropic"]
 openai = ["langchain-openai"]
-dev = ["pytest"]
+pqc = ["cryptography>=48"]
+dev = ["pytest", "cryptography>=48"]
 
 [project.scripts]
 centinel = "centinelagents.cli:app"
