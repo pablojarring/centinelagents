@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "centinelagents"
 version = "0.2.0"
-description = "Enjambre de agentes de IA que audita código, prioriza vulnerabilidades y prepara la migración poscuántica"
+description = "AI agent swarm that audits code, prioritizes vulnerabilities and prepares the post-quantum migration"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Pablo Jarrín" }]

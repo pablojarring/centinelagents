@@ -1,4 +1,4 @@
-"""Formatos de intercambio: SARIF para GitHub Code Scanning y CBOM (CycloneDX 1.6) para el inventario criptográfico."""
+"""Interchange formats: SARIF for GitHub Code Scanning and CBOM (CycloneDX 1.6) for the cryptographic inventory."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def to_sarif(findings: list[CodeFinding]) -> dict:
         results.append({
             "ruleId": f.rule,
             "level": _LEVEL[f.severity],
-            "message": {"text": f"[{f.priority}] {f.title}. {f.explanation} Corrección: {f.remediation}"},
+            "message": {"text": f"[{f.priority}] {f.title}. {f.explanation} Fix: {f.remediation}"},
             "locations": [{"physicalLocation": {
                 "artifactLocation": {"uri": quote(f.file)}, "region": {"startLine": f.line}}}],
             "partialFingerprints": {"centinelId/v1": f.id},
@@ -51,7 +51,7 @@ def to_sarif(findings: list[CodeFinding]) -> dict:
 
 
 def to_cbom(assets: list[CodeFinding], target: str) -> dict:
-    """Inventario criptográfico: qué algoritmos se usan, dónde y cuáles resisten un ataque cuántico."""
+    """Cryptographic inventory: which algorithms are used, where, and which ones withstand a quantum attack."""
     groups: dict[tuple, list[CodeFinding]] = {}
     for f in assets:
         if f.crypto and not f.in_test:
@@ -77,8 +77,8 @@ def to_cbom(assets: list[CodeFinding], target: str) -> dict:
             "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": props},
             "evidence": {"occurrences": [{"location": f.file, "line": f.line} for f in items]},
             "properties": [
-                {"name": "centinel:estadoCuantico", "value": info.status},
-                {"name": "centinel:usos", "value": ",".join(sorted({f.crypto.usage for f in items}))},
+                {"name": "centinel:quantumStatus", "value": info.status},
+                {"name": "centinel:usages", "value": ",".join(sorted({f.crypto.usage for f in items}))},
             ],
         })
     return {
@@ -90,7 +90,7 @@ def to_cbom(assets: list[CodeFinding], target: str) -> dict:
         "metadata": {
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "tools": {"components": [{"type": "application", "name": "centinelagents", "version": __version__}]},
-            "component": {"type": "application", "name": target or "repositorio"},
+            "component": {"type": "application", "name": target or "repository"},
         },
         "components": components,
     }

@@ -1,1 +1,1 @@
-"""Kit de migración poscuántica que CentinelAgents puede copiar a tu proyecto."""
+"""Post-quantum migration kit that CentinelAgents can copy into your project."""

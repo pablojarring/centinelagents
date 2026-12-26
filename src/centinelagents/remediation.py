@@ -1,4 +1,4 @@
-"""Sugerencias de corrección por ecosistema de paquetes."""
+"""Fix suggestions by package ecosystem."""
 
 from __future__ import annotations
 
@@ -13,22 +13,22 @@ def _first_fix(fixed: str) -> str:
 
 def suggest_fix(f: Finding) -> str:
     if not f.has_fix:
-        return "Sin versión corregida todavía: mitigar (aislar el componente, restringir exposición) y monitorear el aviso del proveedor."
+        return "No fixed version yet: mitigate (isolate the component, restrict exposure) and monitor the vendor's advisory."
     v = _first_fix(f.fixed_version or "")
     t = f.pkg_type.lower()
     if t in {"pip", "pipenv", "poetry", "uv", "python-pkg"}:
-        return f'Actualizar a {f.package}>={v} (por ejemplo: pip install "{f.package}>={v}") y fijar la versión en el archivo de dependencias.'
+        return f'Update to {f.package}>={v} (for example: pip install "{f.package}>={v}") and pin the version in the dependency file.'
     if t in {"npm", "yarn", "pnpm", "node-pkg"}:
-        return f"Actualizar a {f.package}@{v} (por ejemplo: npm install {f.package}@{v})."
+        return f"Update to {f.package}@{v} (for example: npm install {f.package}@{v})."
     if t in {"gomod", "gobinary"}:
-        return f"Actualizar el módulo: go get {f.package}@v{v.lstrip('v')} && go mod tidy."
+        return f"Update the module: go get {f.package}@v{v.lstrip('v')} && go mod tidy."
     if t in {"jar", "pom", "gradle"}:
-        return f"Actualizar la dependencia {f.package} a {v} en pom.xml o build.gradle."
+        return f"Update the dependency {f.package} to {v} in pom.xml or build.gradle."
     if t in {"cargo"}:
-        return f"Actualizar el crate: cargo update -p {f.package} --precise {v}."
+        return f"Update the crate: cargo update -p {f.package} --precise {v}."
     if t in OS_TYPES:
-        return f"Paquete del sistema operativo: reconstruir con una imagen base actualizada o instalar {f.package} {v} en el Dockerfile."
-    return f"Actualizar {f.package} a la versión {v} o superior."
+        return f"Operating system package: rebuild with an updated base image or install {f.package} {v} in the Dockerfile."
+    return f"Update {f.package} to version {v} or higher."
 
 
 def remediate_all(findings: list[Finding]) -> list[Finding]:

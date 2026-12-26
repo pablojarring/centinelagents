@@ -1,9 +1,9 @@
-"""Cambios sugeridos: se generan, se validan volviendo a escanear y se aplican en una rama aislada.
+"""Suggested changes: they are generated, validated by scanning again, and applied on an isolated branch.
 
-Ningún cambio se acepta por confianza. Cada edición, venga de una regla o del LLM, debe:
-1. referirse a un hallazgo real del mismo archivo y a un fragmento que existe exactamente una vez;
-2. dejar un archivo sintácticamente válido (Python y JSON);
-3. hacer desaparecer el hallazgo que dice corregir, sin introducir otros.
+No change is accepted on trust. Every edit, whether from a rule or from the LLM, must:
+1. refer to a real finding in the same file and to a fragment that exists exactly once;
+2. leave a syntactically valid file (Python and JSON);
+3. make the finding it claims to fix disappear, without introducing others.
 """
 
 from __future__ import annotations
@@ -28,47 +28,47 @@ KIT_NAME = "centinel_pqc.py"
 _MAX_EDIT_LINES = 80
 
 _RANDOM = r"(?<![\w.])random\.(?=(?:choice|choices|randint|random|randrange|getrandbits|sample|randbytes)\()"
-# (regla, patrón sobre la línea, reemplazo, explicación, riesgo)
+# (rule, pattern on the line, replacement, explanation, risk)
 _LINE_FIXES: list[tuple[str, str, str, str, str]] = [
     ("PQC-SSH", r"^(\s*KexAlgorithms[ =]+)", r"\1mlkem768x25519-sha256,",
-     "Ofrece primero el intercambio híbrido; los clientes antiguos siguen negociando los clásicos. Requiere OpenSSH ≥ 9.9.", "requiere_prueba"),
+     "Offers the hybrid exchange first; old clients keep negotiating the classical ones. Requires OpenSSH ≥ 9.9.", "needs_testing"),
     ("PQC-TLS", r"^(\s*ssl_ecdh_curve\s+)", r"\1X25519MLKEM768:",
-     "Ofrece primero el grupo híbrido y conserva los clásicos. Requiere nginx con OpenSSL ≥ 3.5.", "requiere_prueba"),
+     "Offers the hybrid group first and keeps the classical ones. Requires nginx with OpenSSL ≥ 3.5.", "needs_testing"),
     ("PQC-TLS", r"^(\s*ssl-default-(?:bind|server)-curves\s+)", r"\1X25519MLKEM768:",
-     "Ofrece primero el grupo híbrido y conserva los clásicos. Requiere HAProxy con OpenSSL ≥ 3.5.", "requiere_prueba"),
+     "Offers the hybrid group first and keeps the classical ones. Requires HAProxy with OpenSSL ≥ 3.5.", "needs_testing"),
     ("PQC-TLS", r"^(\s*)ssl_protocols\b[^;]*;", r"\1ssl_protocols TLSv1.2 TLSv1.3;",
-     "Habilita TLS 1.3, necesario para el intercambio poscuántico, y retira las versiones obsoletas.", "requiere_prueba"),
+     "Enables TLS 1.3, needed for the post-quantum exchange, and removes the obsolete versions.", "needs_testing"),
     ("CRY-TLS-OLD", r"^(\s*)ssl_protocols\b[^;]*;", r"\1ssl_protocols TLSv1.2 TLSv1.3;",
-     "Retira las versiones obsoletas. Los clientes que solo hablen TLS 1.0 o 1.1 dejarán de conectar.", "requiere_prueba"),
+     "Removes the obsolete versions. Clients that only speak TLS 1.0 or 1.1 will stop connecting.", "needs_testing"),
     ("PQC-TLS", r"(CurvePreferences\s*:\s*\[\]tls\.CurveID\{)", r"\1tls.X25519MLKEM768, ",
-     "Ofrece primero el grupo híbrido. Requiere Go ≥ 1.24.", "requiere_prueba"),
-    ("CRY-TLS-OLD", r"(MinVersion\s*:\s*tls\.Version)(?:SSL30|TLS10|TLS11)", r"\1TLS12", "Exige TLS 1.2 como mínimo.", "requiere_prueba"),
+     "Offers the hybrid group first. Requires Go ≥ 1.24.", "needs_testing"),
+    ("CRY-TLS-OLD", r"(MinVersion\s*:\s*tls\.Version)(?:SSL30|TLS10|TLS11)", r"\1TLS12", "Requires TLS 1.2 as a minimum.", "needs_testing"),
     ("CRY-TLS-VERIFY", r"(InsecureSkipVerify\s*:\s*)true", r"\1false",
-     "Reactiva la verificación. Si el servidor usa una autoridad interna, añade su certificado en RootCAs.", "requiere_prueba"),
+     "Turns verification back on. If the server uses an internal authority, add its certificate to RootCAs.", "needs_testing"),
     ("CRY-TLS-VERIFY", r"(rejectUnauthorized\s*:\s*)false", r"\1true",
-     "Reactiva la verificación. Si el servidor usa una autoridad interna, pásala en la opción ca.", "requiere_prueba"),
+     "Turns verification back on. If the server uses an internal authority, pass it in the ca option.", "needs_testing"),
     ("CRY-TLS-VERIFY", r"(\bverify\s*=\s*)False", r"\1True",
-     "Reactiva la verificación. Si el servidor usa una autoridad interna, pasa la ruta de su certificado en verify.", "requiere_prueba"),
-    ("INJ-YAML", r"\byaml\.(?:unsafe_|full_)load\(", "yaml.safe_load(", "Solo carga tipos básicos.", "requiere_prueba"),
-    ("INJ-YAML", r"\byaml\.load\(([^(),]+)(?:,\s*(?:Loader\s*=\s*)?yaml\.\w+)?\)", r"yaml.safe_load(\1)", "Solo carga tipos básicos.", "requiere_prueba"),
-    ("CRY-RANDOM", _RANDOM, "random.SystemRandom().", "Usa el generador criptográfico del sistema con la misma interfaz.", "bajo"),
-    ("INJ-PATH", r"\.extractall\(\)", '.extractall(filter="data")', "Rechaza rutas fuera del destino.", "bajo"),
-    ("INJ-PATH", r"\.extractall\(([^()]+)\)", r'.extractall(\1, filter="data")', "Rechaza rutas fuera del destino.", "bajo"),
-    ("CFG-DEBUG", r"(\bdebug\s*=\s*|\bDEBUG\s*=\s*)True", r"\1False", "Desactiva la depuración.", "bajo"),
+     "Turns verification back on. If the server uses an internal authority, pass the path to its certificate in verify.", "needs_testing"),
+    ("INJ-YAML", r"\byaml\.(?:unsafe_|full_)load\(", "yaml.safe_load(", "Loads basic types only.", "needs_testing"),
+    ("INJ-YAML", r"\byaml\.load\(([^(),]+)(?:,\s*(?:Loader\s*=\s*)?yaml\.\w+)?\)", r"yaml.safe_load(\1)", "Loads basic types only.", "needs_testing"),
+    ("CRY-RANDOM", _RANDOM, "random.SystemRandom().", "Uses the system's cryptographic generator with the same interface.", "low"),
+    ("INJ-PATH", r"\.extractall\(\)", '.extractall(filter="data")', "Rejects paths outside the destination.", "low"),
+    ("INJ-PATH", r"\.extractall\(([^()]+)\)", r'.extractall(\1, filter="data")', "Rejects paths outside the destination.", "low"),
+    ("CFG-DEBUG", r"(\bdebug\s*=\s*|\bDEBUG\s*=\s*)True", r"\1False", "Turns debugging off.", "low"),
     ("PQC-DEP", r"(?i)^(\s*[\"']?cryptography)\s*(?:==|~=|<=?)\s*[\d.*]+", r"\1>=48",
-     "Primera versión que incluye ML-KEM y ML-DSA en sus paquetes. Es un salto de versión mayor: revisa sus notas de cambios.", "requiere_prueba"),
+     "First version that includes ML-KEM and ML-DSA in its packages. It is a major version jump: check its changelog.", "needs_testing"),
 ]
 
 
 def rule_edits(findings: list[CodeFinding], files: dict[str, SourceFile]) -> list[Edit]:
-    """Correcciones mecánicas, de una sola línea, para los casos en que el cambio es inequívoco."""
+    """Mechanical, single-line fixes, for cases where the change is unambiguous."""
     edits: list[Edit] = []
     touched: set[tuple[str, int]] = set()
     for f in findings:
-        if f.source != "regla" or f.in_test or (f.file, f.line) in touched:
+        if f.source != "rule" or f.in_test or (f.file, f.line) in touched:
             continue
         lines = files[f.file].text.split("\n")
-        # Una llamada puede ocupar varias líneas: se busca en las siguientes hasta encontrar el patrón.
+        # A call can span several lines: search the following ones until the pattern is found.
         for offset in range(0, 8):
             if f.line - 1 + offset >= len(lines):
                 break
@@ -87,12 +87,12 @@ def _apply(text: str, edit: Edit) -> str:
     if edit.line is not None:
         lines = text.split("\n")
         if edit.line > len(lines) or lines[edit.line - 1] != edit.old:
-            raise ValueError("la línea ya no coincide con el original")
+            raise ValueError("the line no longer matches the original")
         lines[edit.line - 1] = edit.new
         return "\n".join(lines)
     count = text.count(edit.old)
     if not edit.old.strip() or count != 1:
-        raise ValueError(f"el fragmento a reemplazar aparece {count} veces; debe aparecer exactamente una")
+        raise ValueError(f"the fragment to replace appears {count} times; it must appear exactly once")
     return text.replace(edit.old, edit.new)
 
 
@@ -105,23 +105,23 @@ def _check(before: SourceFile, after: SourceFile, target: CodeFinding) -> None:
         try:
             ast.parse(after.text)
         except SyntaxError as exc:
-            raise ValueError(f"el resultado no es Python válido: {exc.msg}") from exc
+            raise ValueError(f"the result is not valid Python: {exc.msg}") from exc
     if after.lang == "json":
         try:
             json.loads(after.text)
         except json.JSONDecodeError as exc:
-            raise ValueError("el resultado no es JSON válido") from exc
+            raise ValueError("the result is not valid JSON") from exc
     old, new = _counts(before), _counts(after)
     added = {r for r in new if new[r] > old[r]}
     if added:
-        raise ValueError(f"introduce hallazgos nuevos ({', '.join(sorted(added))})")
-    if target.source == "regla" and target.severity not in {"INFO", "LOW"} and new[target.rule] >= old[target.rule]:
-        raise ValueError("el hallazgo sigue presente después del cambio")
+        raise ValueError(f"introduces new findings ({', '.join(sorted(added))})")
+    if target.source == "rule" and target.severity not in {"INFO", "LOW"} and new[target.rule] >= old[target.rule]:
+        raise ValueError("the finding is still present after the change")
 
 
 def validate(edits: list[Edit], findings: list[CodeFinding], files: dict[str, SourceFile],
              ) -> tuple[list[Edit], dict[str, str], list[Rejected]]:
-    """Aplica en memoria las ediciones que pasan los controles. Devuelve (aceptadas, contenidos, rechazadas)."""
+    """Applies in memory the edits that pass the checks. Returns (accepted, contents, rejected)."""
     by_id = {f.id: f for f in findings}
     current: dict[str, SourceFile] = {}
     accepted: list[Edit] = []
@@ -132,20 +132,20 @@ def validate(edits: list[Edit], findings: list[CodeFinding], files: dict[str, So
         where = f"{edit.file}:{edit.line or (target.line if target else 0)}"
         try:
             if target is None or edit.file not in files or target.file != edit.file:
-                raise ValueError("no corresponde a un hallazgo de ese archivo")
+                raise ValueError("does not match a finding in that file")
             if edit.finding_id in done:
-                raise ValueError("el hallazgo ya tiene un cambio aceptado")
-            if "[REDACTADO]" in edit.old or "[REDACTADO]" in edit.new:
-                raise ValueError("toca un secreto: debe rotarse a mano")
+                raise ValueError("the finding already has an accepted change")
+            if "[REDACTED]" in edit.old or "[REDACTED]" in edit.new:
+                raise ValueError("touches a secret: it must be rotated by hand")
             if max(edit.old.count("\n"), edit.new.count("\n")) > _MAX_EDIT_LINES:
-                raise ValueError(f"cambia más de {_MAX_EDIT_LINES} líneas")
+                raise ValueError(f"changes more than {_MAX_EDIT_LINES} lines")
             before = current.get(edit.file, files[edit.file])
             after = before.model_copy(update={"text": _apply(before.text, edit)})
             if after.text == before.text:
-                raise ValueError("no cambia nada")
+                raise ValueError("changes nothing")
             _check(before, after, target)
         except ValueError as exc:
-            rejected.append(Rejected(what=f"cambio ({edit.author})", where=where, reason=str(exc)))
+            rejected.append(Rejected(what=f"change ({edit.author})", where=where, reason=str(exc)))
             continue
         current[edit.file] = after
         accepted.append(edit)
@@ -158,7 +158,7 @@ def kit_source() -> str:
 
 
 def add_kit(contents: dict[str, str], files: dict[str, SourceFile]) -> dict[str, str]:
-    """Si un cambio importa el kit poscuántico, lo coloca junto al archivo que lo usa."""
+    """If a change imports the post-quantum kit, places it next to the file that uses it."""
     extra: dict[str, str] = {}
     for path, text in contents.items():
         if path.endswith(".py") and re.search(r"(?m)^\s*(?:from\s+[\w.]*centinel_pqc\s+import|import\s+centinel_pqc)", text):
@@ -169,7 +169,7 @@ def add_kit(contents: dict[str, str], files: dict[str, SourceFile]) -> dict[str,
 
 
 def unified_diff(contents: dict[str, str], files: dict[str, SourceFile]) -> str:
-    """Parche en formato git, aplicable con `git apply`."""
+    """Patch in git format, applicable with `git apply`."""
     out: list[str] = []
     for path in sorted(contents):
         old = files[path].text if path in files else ""
@@ -181,27 +181,27 @@ def unified_diff(contents: dict[str, str], files: dict[str, SourceFile]) -> str:
 
 
 def _lines(text: str) -> list[str]:
-    """Como splitlines(keepends=True), pero solo corta en \\n, igual que git."""
+    """Like splitlines(keepends=True), but only splits on \\n, same as git."""
     return re.findall(r"[^\n]*\n|[^\n]+", text)
 
 
 def safe_diff(contents: dict[str, str], files: dict[str, SourceFile]) -> str | None:
-    """El parche, o None si su contexto expondría un secreto del archivo original."""
+    """The patch, or None if its context would expose a secret from the original file."""
     diff = unified_diff(contents, files)
     return None if find_secrets(diff, "conf") else diff
 
 
 def apply_in_worktree(contents: dict[str, str], repo: str | Path, message: str, branch: str | None = None,
                       test_cmd: str | None = None, timeout: int = 1800) -> tuple[str, str]:
-    """Crea una rama con los cambios sin tocar la copia de trabajo del usuario.
+    """Creates a branch with the changes without touching the user's working copy.
 
-    Usa un worktree temporal. Si se da `test_cmd` y falla, no queda ninguna rama. Devuelve (rama, resultado de pruebas).
+    Uses a temporary worktree. If `test_cmd` is given and fails, no branch is left. Returns (branch, test result).
     """
     root = Path(_git(Path(repo), "rev-parse", "--show-toplevel"))
     prefix = Path(repo).resolve().relative_to(root.resolve())
     dirty = _git(Path(repo), "status", "--porcelain", "--untracked-files=all", "--", *sorted(contents))
     if dirty:
-        raise FixError("Hay cambios sin guardar en archivos que se van a modificar:\n" + dirty)
+        raise FixError("There are uncommitted changes in files that would be modified:\n" + dirty)
     branch = branch or "centinel/pqc-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     parent = Path(tempfile.mkdtemp(prefix="centinel-"))
     tree = parent / "wt"
@@ -216,17 +216,17 @@ def apply_in_worktree(contents: dict[str, str], repo: str | Path, message: str, 
                 fh.write(text)
             paths.append((prefix / rel).as_posix())
         _git(tree, "add", "--", *paths)
-        tests = "no se ejecutaron (usa --test-cmd)"
+        tests = "not run (use --test-cmd)"
         if test_cmd:
             try:
-                # Es el comando que escribió quien ejecuta la auditoría. centinel: ignora INJ-CMD
+                # This is the command written by whoever runs the audit. centinel: ignore INJ-CMD
                 proc = subprocess.run(test_cmd, shell=True, cwd=tree / prefix, capture_output=True, text=True, timeout=timeout)
             except subprocess.TimeoutExpired as exc:
-                raise FixError(f"Las pruebas superaron {timeout} s; no se creó la rama.") from exc
+                raise FixError(f"The tests took longer than {timeout} s; the branch was not created.") from exc
             if proc.returncode != 0:
                 tail = "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-15:])
-                raise FixError(f"Las pruebas fallaron con los cambios (código {proc.returncode}); no se creó la rama.\n{tail}")
-            tests = f"pasaron: `{test_cmd}`"
+                raise FixError(f"The tests failed with the changes (exit code {proc.returncode}); the branch was not created.\n{tail}")
+            tests = f"passed: `{test_cmd}`"
         _commit(tree, message)
         committed = True
         return branch, tests

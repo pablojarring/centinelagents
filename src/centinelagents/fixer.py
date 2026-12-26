@@ -1,14 +1,14 @@
-"""Agente de remediación: aplica correcciones a los manifiestos y abre un pull request.
+"""Remediation agent: applies fixes to the manifests and opens a pull request.
 
-Archivos soportados:
+Supported files:
 - requirements*.txt (pip)
 - package.json (npm)
-- pom.xml (Maven, versiones literales)
+- pom.xml (Maven, literal versions)
 
-Reglas de seguridad:
-- Solo toca archivos de dependencias y solo sube versiones.
-- Trabaja en una rama nueva; nunca hace commit en la rama actual ni force-push.
-- Se niega a continuar si los archivos a modificar tienen cambios sin guardar.
+Safety rules:
+- It only touches dependency files and only raises versions.
+- It works on a new branch; it never commits to the current branch and never force-pushes.
+- It refuses to continue if the files to modify have uncommitted changes.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from pathlib import Path
 from packaging.version import InvalidVersion, Version
 
 from .models import Finding
+from .report import count
 
 SUPPORTED_TYPES = {"pip", "npm", "pom"}
 
@@ -79,7 +80,7 @@ def _fix_requirements(text: str, package: str, version: str) -> tuple[str, str |
         if not m or _norm(m.group("name")) != _norm(package):
             continue
         spec = m.group("spec") or ""
-        old = spec.strip() or "(sin versión)"
+        old = spec.strip() or "(no version)"
         op = "==" if old.startswith("==") else ">="
         rest = m.group("rest").strip()
         gap = spec[len(spec.rstrip()):] or " "
@@ -129,7 +130,7 @@ def _fix_pom(text: str, package: str, version: str) -> tuple[str, str | None]:
 
     new = pattern.sub(repl, text)
     if old and old.startswith("${"):
-        raise FixError(f"{package} usa la propiedad {old}; actualízala a mano en <properties>.")
+        raise FixError(f"{package} uses the property {old}; update it by hand in <properties>.")
     return new, old
 
 
@@ -137,7 +138,7 @@ EDITORS = {"pip": _fix_requirements, "npm": _fix_package_json, "pom": _fix_pom}
 
 
 def plan_fixes(findings: list[Finding], repo_root: str | Path) -> FixPlan:
-    """Agrupa los hallazgos por archivo y paquete y calcula el contenido corregido."""
+    """Groups the findings by file and package and computes the fixed content."""
     root = Path(repo_root)
     plan = FixPlan()
     groups: dict[tuple[str, str, str], list[Finding]] = {}
@@ -145,14 +146,14 @@ def plan_fixes(findings: list[Finding], repo_root: str | Path) -> FixPlan:
         if not f.has_fix:
             continue
         if f.pkg_type not in SUPPORTED_TYPES:
-            plan.skipped.append(f"{f.cve} en {f.package}: el tipo '{f.pkg_type}' se corrige a mano (ver informe).")
+            plan.skipped.append(f"{f.cve} in {f.package}: type '{f.pkg_type}' is fixed by hand (see report).")
             continue
         groups.setdefault((f.target, f.pkg_type, f.package), []).append(f)
 
     for (target, pkg_type, package), items in sorted(groups.items()):
         path = root / target
         if not path.is_file():
-            plan.skipped.append(f"{package}: no se encontró el archivo {target}.")
+            plan.skipped.append(f"{package}: file {target} was not found.")
             continue
         version = _max_version([_first(f.fixed_version or "") for f in items])
         current = plan.new_contents.get(target, path.read_text(encoding="utf-8"))
@@ -162,7 +163,7 @@ def plan_fixes(findings: list[Finding], repo_root: str | Path) -> FixPlan:
             plan.skipped.append(str(exc))
             continue
         if old is None:
-            plan.skipped.append(f"{package}: no aparece declarado directamente en {target} (dependencia transitiva).")
+            plan.skipped.append(f"{package}: not declared directly in {target} (transitive dependency).")
             continue
         if updated != current:
             plan.new_contents[target] = updated
@@ -173,12 +174,12 @@ def plan_fixes(findings: list[Finding], repo_root: str | Path) -> FixPlan:
 def _git(root: Path, *args: str) -> str:
     proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
     if proc.returncode != 0:
-        raise FixError(proc.stderr.strip() or f"git {' '.join(args)} falló")
+        raise FixError(proc.stderr.strip() or f"git {' '.join(args)} failed")
     return proc.stdout.strip()
 
 
 def _commit(root: Path, message: str) -> None:
-    """Commit con la identidad del usuario. Si no hay ninguna (contenedor, CI), firma como CentinelAgents."""
+    """Commits with the user's identity. If there is none (container, CI), signs as CentinelAgents."""
     identity: list[str] = []
     try:
         _git(root, "var", "GIT_AUTHOR_IDENT")
@@ -189,7 +190,7 @@ def _commit(root: Path, message: str) -> None:
 
 
 def apply_plan(plan: FixPlan, repo_root: str | Path, branch: str | None = None, commit: bool = True) -> str | None:
-    """Escribe los cambios. Con commit=True los guarda en una rama nueva y devuelve su nombre."""
+    """Writes the changes. With commit=True, saves them on a new branch and returns its name."""
     root = Path(repo_root)
     if not plan.new_contents:
         return None
@@ -197,7 +198,7 @@ def apply_plan(plan: FixPlan, repo_root: str | Path, branch: str | None = None, 
         _git(root, "rev-parse", "--is-inside-work-tree")
         dirty = _git(root, "status", "--porcelain", "--", *plan.files)
         if dirty:
-            raise FixError("Hay cambios sin guardar en archivos que se van a modificar:\n" + dirty)
+            raise FixError("There are uncommitted changes in files that would be modified:\n" + dirty)
         branch = branch or "centinel/fix-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         _git(root, "switch", "-c", branch)
     for rel, content in plan.new_contents.items():
@@ -205,7 +206,7 @@ def apply_plan(plan: FixPlan, repo_root: str | Path, branch: str | None = None, 
     if commit:
         _git(root, "add", "--", *plan.files)
         cves = sorted({c for fx in plan.fixes for c in fx.cves})
-        msg = f"fix(deps): corrige {len(cves)} vulnerabilidades\n\n" + "\n".join(
+        msg = f"fix(deps): fix {count(len(cves), 'vulnerability', 'vulnerabilities')}\n\n" + "\n".join(
             f"- {fx.package}: {fx.old} -> {fx.new} ({', '.join(fx.cves)})" for fx in plan.fixes
         )
         _commit(root, msg)
@@ -218,34 +219,34 @@ def pr_body(plan: FixPlan, findings: list[Finding], summary: str) -> str:
     for fx in plan.fixes:
         for cve in fx.cves:
             f = by_cve.get(cve)
-            kev = "Sí" if f and f.in_kev else "No"
+            kev = "Yes" if f and f.in_kev else "No"
             prio = f.priority if f else "—"
             rows.append(f"| {prio} | {cve} | `{fx.package}` | {fx.old} → {fx.new} | {kev} |")
     lines = [
-        "## Corrección automática de vulnerabilidades",
+        "## Automatic vulnerability fix",
         "",
         summary,
         "",
-        "| Prioridad | CVE | Paquete | Cambio | En CISA KEV |",
+        "| Priority | CVE | Package | Change | In CISA KEV |",
         "|---|---|---|---|---|",
         *rows,
         "",
     ]
     if plan.skipped:
-        lines += ["### Requieren revisión manual", ""] + [f"- {s}" for s in plan.skipped] + [""]
+        lines += ["### Need manual review", ""] + [f"- {s}" for s in plan.skipped] + [""]
     lines += [
-        "### Antes de hacer merge",
+        "### Before merging",
         "",
-        "- [ ] Las pruebas pasan",
-        "- [ ] Revisé que las nuevas versiones no rompan compatibilidad",
+        "- [ ] The tests pass",
+        "- [ ] I checked that the new versions do not break compatibility",
         "",
-        "_Generado por [CentinelAgents](https://github.com/pablojarring/centinelagents)._",
+        "_Generated by [CentinelAgents](https://github.com/pablojarring/centinelagents)._",
     ]
     return "\n".join(lines)
 
 
 def open_pull_request(repo_root: str | Path, branch: str, title: str, body: str) -> str:
-    """Sube la rama y abre el PR con GitHub CLI (gh). Devuelve la URL del PR."""
+    """Pushes the branch and opens the PR with GitHub CLI (gh). Returns the PR URL."""
     root = Path(repo_root)
     _git(root, "push", "-u", "origin", branch)
     proc = subprocess.run(
@@ -255,5 +256,5 @@ def open_pull_request(repo_root: str | Path, branch: str, title: str, body: str)
         text=True,
     )
     if proc.returncode != 0:
-        raise FixError(proc.stderr.strip() or "gh pr create falló (¿iniciaste sesión con `gh auth login`?)")
+        raise FixError(proc.stderr.strip() or "gh pr create failed (did you sign in with `gh auth login`?)")
     return proc.stdout.strip().splitlines()[-1]

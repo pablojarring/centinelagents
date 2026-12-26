@@ -1,4 +1,4 @@
-"""Modelos de datos del enjambre de auditoría."""
+"""Data models for the audit swarm."""
 
 from __future__ import annotations
 
@@ -9,29 +9,29 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 Severity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
-Usage = Literal["confidencialidad", "autenticidad", "integridad", "indeterminado"]
+Usage = Literal["confidentiality", "authenticity", "integrity", "undetermined"]
 
 
 class SourceFile(BaseModel):
-    """Un archivo de texto del repositorio analizado."""
+    """A text file from the analyzed repository."""
 
-    path: str  # relativo a la raíz, con "/"
+    path: str  # relative to the root, with "/"
     lang: str
     text: str
     in_test: bool = False
 
 
 class CryptoUse(BaseModel):
-    """Uso de un algoritmo criptográfico: la unidad del inventario (CBOM)."""
+    """Use of a cryptographic algorithm: the unit of the inventory (CBOM)."""
 
     algorithm: str
-    usage: Usage = "indeterminado"
+    usage: Usage = "undetermined"
     key_size: int | None = None
     curve: str | None = None
 
 
 class CodeFinding(BaseModel):
-    """Un hallazgo en el código. Con severidad INFO solo alimenta el inventario criptográfico."""
+    """A finding in the code. With INFO severity it only feeds the cryptographic inventory."""
 
     id: str = ""
     rule: str
@@ -46,15 +46,15 @@ class CodeFinding(BaseModel):
     lang: str = ""
     explanation: str = ""
     remediation: str = ""
-    source: Literal["regla", "llm"] = "regla"
+    source: Literal["rule", "llm"] = "rule"
     crypto: CryptoUse | None = None
     in_test: bool = False
 
-    # Revisión del escéptico
-    verdict: Literal["confirmado", "disputado", "sin_revisar"] = "sin_revisar"
+    # Skeptic review
+    verdict: Literal["confirmed", "disputed", "unreviewed"] = "unreviewed"
     verdict_reason: str = ""
 
-    # Priorización
+    # Prioritization
     hndl: bool = False
     score: float = 0.0
     priority: str = "P4"
@@ -66,13 +66,13 @@ class CodeFinding(BaseModel):
 
 
 def fingerprint(f: CodeFinding, occurrence: int) -> str:
-    """Identificador estable: no cambia si el hallazgo se mueve de línea."""
+    """Stable identifier: it does not change if the finding moves to another line."""
     code = re.sub(r"\s+", "", f.snippet)
     return hashlib.sha256(f"{f.rule}|{f.file}|{code}|{occurrence}".encode()).hexdigest()[:12]
 
 
 class Edit(BaseModel):
-    """Cambio propuesto: reemplaza `old` por `new` en un archivo (en `line`, si se indica)."""
+    """Proposed change: replaces `old` with `new` in a file (at `line`, if given)."""
 
     finding_id: str
     file: str
@@ -80,33 +80,33 @@ class Edit(BaseModel):
     new: str
     line: int | None = None
     explanation: str = ""
-    risk: Literal["bajo", "requiere_prueba", "migracion_de_datos"] = "requiere_prueba"
-    author: Literal["regla", "llm"] = "regla"
+    risk: Literal["low", "needs_testing", "data_migration"] = "needs_testing"
+    author: Literal["rule", "llm"] = "rule"
 
 
 class Rejected(BaseModel):
-    """Algo que el enjambre descartó, con el motivo. Nada desaparece en silencio."""
+    """Something the swarm discarded, with the reason. Nothing disappears silently."""
 
     what: str
     where: str
     reason: str
 
 
-# --- Salidas estructuradas del LLM (planas: los diccionarios libres se degradan en modo JSON schema) ---
+# --- Structured LLM outputs (flat: free-form dictionaries degrade in JSON schema mode) ---
 
 
 class LLMFinding(BaseModel):
-    title: str = Field(description="Título breve en español")
-    cwe: str = Field(description="Identificador CWE, por ejemplo CWE-89")
+    title: str = Field(description="Short title")
+    cwe: str = Field(description="CWE identifier, for example CWE-89")
     severity: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
-    confidence: Literal["alta", "media", "baja"]
-    file: str = Field(description="Ruta exacta del archivo, tal como aparece en la entrada")
-    line: int = Field(description="Número de línea donde está la evidencia")
-    evidence: str = Field(description="Copia literal de la línea de código vulnerable, sin el número de línea")
-    explanation: str = Field(description="Por qué es explotable y con qué impacto, en español")
-    remediation: str = Field(description="Cambio concreto sugerido, en español")
-    algorithm: str = Field(description="Algoritmo criptográfico implicado (RSA, ECDH, ECDSA…) o cadena vacía")
-    usage: Usage = Field(description="Para qué se usa la criptografía; 'indeterminado' si no aplica")
+    confidence: Literal["high", "medium", "low"]
+    file: str = Field(description="Exact file path, as it appears in the input")
+    line: int = Field(description="Line number where the evidence is")
+    evidence: str = Field(description="Literal copy of the vulnerable line of code, without the line number")
+    explanation: str = Field(description="Why it is exploitable and with what impact")
+    remediation: str = Field(description="Concrete suggested change")
+    algorithm: str = Field(description="Cryptographic algorithm involved (RSA, ECDH, ECDSA…) or an empty string")
+    usage: Usage = Field(description="What the cryptography is used for; 'undetermined' if not applicable")
 
 
 class LLMFindings(BaseModel):
@@ -115,8 +115,8 @@ class LLMFindings(BaseModel):
 
 class LLMVerdict(BaseModel):
     finding_id: str
-    verdict: Literal["confirmado", "refutado"]
-    reason: str = Field(description="Razón breve en español, basada en el código mostrado")
+    verdict: Literal["confirmed", "refuted"]
+    reason: str = Field(description="Short reason, based on the code shown")
 
 
 class LLMVerdicts(BaseModel):
@@ -125,10 +125,10 @@ class LLMVerdicts(BaseModel):
 
 class LLMEdit(BaseModel):
     finding_id: str
-    old: str = Field(description="Fragmento literal del archivo a reemplazar; debe aparecer exactamente una vez")
-    new: str = Field(description="Fragmento nuevo")
-    explanation: str = Field(description="Qué cambia y qué hay que comprobar, en español")
-    risk: Literal["bajo", "requiere_prueba", "migracion_de_datos"]
+    old: str = Field(description="Literal fragment of the file to replace; it must appear exactly once")
+    new: str = Field(description="New fragment")
+    explanation: str = Field(description="What changes and what needs to be checked")
+    risk: Literal["low", "needs_testing", "data_migration"]
 
 
 class LLMEdits(BaseModel):

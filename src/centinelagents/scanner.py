@@ -1,4 +1,4 @@
-"""Ejecución de Trivy y normalización de sus resultados."""
+"""Runs Trivy and normalizes its results."""
 
 from __future__ import annotations
 
@@ -15,16 +15,16 @@ class ScannerError(RuntimeError):
 
 
 def run_trivy(target: str, image: bool = False, timeout: int = 900) -> dict:
-    """Ejecuta Trivy sobre un directorio/repositorio o una imagen Docker y devuelve su JSON."""
+    """Runs Trivy on a directory/repository or a Docker image and returns its JSON."""
     if shutil.which("trivy") is None:
         raise ScannerError(
-            "Trivy no está instalado. Instálalo (https://trivy.dev) o usa --from-json con un reporte existente."
+            "Trivy is not installed. Install it (https://trivy.dev) or use --from-json with an existing report."
         )
     mode = "image" if image else "fs"
     cmd = ["trivy", mode, "--format", "json", "--quiet", "--scanners", "vuln", target]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
-        raise ScannerError(proc.stderr.strip() or f"Trivy terminó con código {proc.returncode}")
+        raise ScannerError(proc.stderr.strip() or f"Trivy exited with code {proc.returncode}")
     return json.loads(proc.stdout)
 
 
@@ -33,7 +33,7 @@ def load_trivy_json(path: str | Path) -> dict:
 
 
 def _cvss_score(vuln: dict) -> float | None:
-    """Toma el mejor puntaje CVSS disponible (prefiere NVD, luego el del proveedor)."""
+    """Takes the best available CVSS score (prefers NVD, then the vendor's)."""
     cvss = vuln.get("CVSS") or {}
     ordered = ["nvd"] + [k for k in cvss if k != "nvd"]
     for source in ordered:
@@ -45,7 +45,7 @@ def _cvss_score(vuln: dict) -> float | None:
 
 
 def parse_trivy(report: dict) -> list[Finding]:
-    """Convierte el JSON de Trivy en hallazgos únicos y normalizados."""
+    """Converts Trivy's JSON into unique, normalized findings."""
     findings: dict[str, Finding] = {}
     for result in report.get("Results") or []:
         target = result.get("Target", "")

@@ -1,4 +1,4 @@
-"""Informe de auditoría en Markdown."""
+"""Audit report in Markdown."""
 
 from __future__ import annotations
 
@@ -6,16 +6,16 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from ..models import Finding
-from ..report import _md_escape
+from ..report import _md_escape, count
 from .catalog import ALGORITHMS, DEPRECATED_AFTER, DISALLOWED_AFTER
 from .models import CodeFinding, Edit, Rejected
 from .quantum import Mosca, Wave, readiness
 
-_STATUS = {"shor": "Vulnerable a un ordenador cuántico", "clasico": "Débil hoy", "resistente": "Resistente"}
+_STATUS = {"shor": "Vulnerable to a quantum computer", "weak": "Weak today", "resistant": "Resistant"}
 
 
 def _code(text: str) -> str:
-    """Fragmento en línea que no puede romper la tabla ni el Markdown."""
+    """Inline fragment that cannot break the table or the Markdown."""
     return "`" + text.replace("`", "'").replace("|", "¦").replace("\n", " ") + "`"
 
 
@@ -27,26 +27,26 @@ def _fence(text: str, lang: str = "") -> list[str]:
 
 
 def _more(total: int, shown: int) -> list[str]:
-    return [f"- … y {total - shown} más en `hallazgos.json`."] if total > shown else []
+    return [f"- … and {total - shown} more in `findings.json`."] if total > shown else []
 
 
 def default_summary(findings: list[CodeFinding], assets: list[CodeFinding], cves: list[Finding], mosca: Mosca) -> str:
     live = [f for f in findings if not f.in_test]
     if not live and not cves:
-        return "Las reglas no encontraron problemas en el código analizado."
+        return "The rules found no problems in the analyzed code."
     p1 = [f for f in live if f.priority == "P1"]
     hndl = [f for f in live if f.hndl]
     good, total = readiness(assets)
-    text = f"Se encontraron {len(live)} problemas en el código; {len(p1)} requieren atención inmediata (P1)."
+    text = f"The audit found {count(len(live), 'problem')} in the code. Needing immediate attention (P1): {len(p1)}."
     if hndl:
-        text += (f" En {len(hndl)} puntos se cifran datos o se acuerdan claves con criptografía que un ordenador cuántico "
-                 "podrá romper, así que la información capturada hoy podría leerse en el futuro.")
+        text += (f" In {count(len(hndl), 'place')}, data is encrypted or keys are agreed with cryptography that a quantum computer "
+                 "will be able to break, so information captured today could be read in the future.")
     if total:
-        text += f" De {total} usos de criptografía de clave pública, {good} ya son resistentes."
+        text += f" Uses of public-key cryptography that are already resistant: {good} of {total}."
     if cves:
-        text += f" Las dependencias suman {len(cves)} vulnerabilidades conocidas."
+        text += f" The dependencies add {count(len(cves), 'known vulnerability', 'known vulnerabilities')}."
     if p1:
-        text += f" Lo primero: {p1[0].title.lower()} en `{p1[0].file}:{p1[0].line}`."
+        text += f" Fix first: {p1[0].title} in `{p1[0].file}:{p1[0].line}`."
     return text
 
 
@@ -58,102 +58,103 @@ def build_audit_report(*, target: str, findings: list[CodeFinding], assets: list
     tests_findings = [f for f in findings if f.in_test]
     by_priority = Counter(f.priority for f in live)
     good, total = readiness(assets)
+    engine = f" + {model} ({count(calls, 'call')})" if model else " (no LLM)"
     out = [
-        "# Auditoría de seguridad y preparación poscuántica", "",
-        f"- **Objetivo:** `{target}`",
-        f"- **Fecha:** {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}",
-        f"- **Motor:** reglas deterministas{f' + {model} ({calls} llamadas)' if model else ' (sin LLM)'}",
-        f"- **Archivos analizados:** {n_files}", "",
-        "## Resumen ejecutivo", "", summary, "",
-        "## Indicadores", "",
-        "| P1 | P2 | P3 | P4 | Riesgo retroactivo | Clave pública resistente | CVE en dependencias | Cambios listos |",
+        "# Security and post-quantum readiness audit", "",
+        f"- **Target:** `{target}`",
+        f"- **Date:** {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}",
+        f"- **Engine:** deterministic rules{engine}",
+        f"- **Files analyzed:** {n_files}", "",
+        "## Executive summary", "", summary, "",
+        "## Indicators", "",
+        "| P1 | P2 | P3 | P4 | Retroactive risk | Resistant public key | Dependency CVEs | Changes ready |",
         "|---|---|---|---|---|---|---|---|",
         f"| {by_priority['P1']} | {by_priority['P2']} | {by_priority['P3']} | {by_priority['P4']} | {sum(f.hndl for f in live)} | "
-        f"{f'{good} de {total}' if total else '—'} | {len(cves)} | {len(edits)} |", "",
+        f"{f'{good} of {total}' if total else '—'} | {len(cves)} | {len(edits)} |", "",
     ]
     if tests_findings:
-        out += [f"No se cuentan {len(tests_findings)} hallazgos en pruebas, ejemplos o documentación.", ""]
+        out += [f"Not counted: {count(len(tests_findings), 'finding')} in tests, examples or documentation.", ""]
 
     if any(f.quantum for f in live):
-        out += ["## ¿Hay tiempo para migrar?", "", mosca.explain(), "",
-                f"NIST (IR 8547) declara obsoletos RSA, Diffie-Hellman y las curvas elípticas después de {DEPRECATED_AFTER} y los "
-                f"prohíbe después de {DISALLOWED_AFTER}. Son plazos para sistemas federales de EE. UU. que el resto de la "
-                "industria usa como referencia.", ""]
+        out += ["## Is there time to migrate?", "", mosca.explain(), "",
+                f"NIST (IR 8547) deprecates RSA, Diffie-Hellman and elliptic curves after {DEPRECATED_AFTER} and "
+                f"disallows them after {DISALLOWED_AFTER}. These are deadlines for US federal systems that the rest of the "
+                "industry uses as a reference.", ""]
     if plan:
-        out += ["## Plan de trabajo", ""]
+        out += ["## Work plan", ""]
         for i, w in enumerate(plan, 1):
-            out += [f"### {i}. {w.name}", "", w.goal, "", f"- **Plazo sugerido:** {w.deadline}", f"- **Terminado cuando:** {w.done_when}"]
+            out += [f"### {i}. {w.name}", "", w.goal, "", f"- **Suggested deadline:** {w.deadline}", f"- **Done when:** {w.done_when}"]
             if w.findings:
                 places = Counter(f.file for f in w.findings)
                 shown = places.most_common(8)
-                out.append("- **Dónde:** " + ", ".join(f"`{p}`" + (f" ({n})" if n > 1 else "") for p, n in shown)
-                           + (f" y {len(places) - len(shown)} archivos más" if len(places) > len(shown) else ""))
+                out.append("- **Where:** " + ", ".join(f"`{p}`" + (f" ({n})" if n > 1 else "") for p, n in shown)
+                           + (f" and {count(len(places) - len(shown), 'more file')}" if len(places) > len(shown) else ""))
             out += [f"- {r}" for r in w.recipes] + [""]
 
     if live:
-        out += [f"## Hallazgos principales ({min(top, len(live))} de {len(live)})", "",
-                "| # | Prioridad | Hallazgo | Ubicación | Revisión |", "|---|---|---|---|---|"]
+        out += [f"## Main findings ({min(top, len(live))} of {len(live)})", "",
+                "| # | Priority | Finding | Location | Review |", "|---|---|---|---|---|"]
         out += [f"| {i} | {f.priority} | {_md_escape(f.title)} | `{f.file}:{f.line}` | {f.verdict.replace('_', ' ')} |"
                 for i, f in enumerate(live[:top], 1)] + [""]
         for i, f in enumerate(live[:top], 1):
             out += [f"### {i}. {f.title} ({f.priority})", "", f"`{f.file}:{f.line}` · {f.cwe or f.rule} · `{f.id}`", "",
-                    *_fence(f.snippet, ""), "", f.explanation, "", f"- **Corrección:** {f.remediation}",
-                    f"- **Por qué esta prioridad:** {f.rationale}"]
+                    *_fence(f.snippet, ""), "", f.explanation, "", f"- **Fix:** {f.remediation}",
+                    f"- **Why this priority:** {f.rationale}"]
             if f.verdict_reason:
-                out.append(f"- **Escéptico:** {f.verdict_reason}")
+                out.append(f"- **Skeptic:** {f.verdict_reason}")
             out.append("")
 
     if edits:
-        out += ["## Cambios sugeridos", "",
-                "Cada cambio se comprobó volviendo a analizar el archivo: el hallazgo desaparece y no aparecen otros. "
-                "Eso no garantiza que la aplicación siga funcionando; revisa cada uno y ejecuta tus pruebas.", ""]
+        out += ["## Suggested changes", "",
+                "Each change was checked by analyzing the file again: the finding disappears and no others appear. "
+                "That does not guarantee that the application still works; review each one and run your tests.", ""]
         if branch:
-            out += [f"- **Rama:** `{branch}`", f"- **Pruebas:** {tests}"] + ([f"- **Pull request:** {pr_url}"] if pr_url else []) + [""]
+            out += [f"- **Branch:** `{branch}`", f"- **Tests:** {tests}"] + ([f"- **Pull request:** {pr_url}"] if pr_url else []) + [""]
         else:
-            out += ["Para aplicarlos: `git apply cambios.patch`, o repite el análisis con `--fix`.", ""]
-        out += ["| Archivo | Cambio | Riesgo | Autor |", "|---|---|---|---|"]
+            out += ["To apply them: `git apply changes.patch`, or repeat the analysis with `--fix`.", ""]
+        out += ["| File | Change | Risk | Author |", "|---|---|---|---|"]
         out += [f"| `{e.file}{f':{e.line}' if e.line else ''}` | {_md_escape(e.explanation)} | {e.risk.replace('_', ' ')} | {e.author} |" for e in edits] + [""]
 
     if cves:
-        out += ["## Vulnerabilidades en dependencias", "", "| Prioridad | CVE | Paquete | Corrección | En CISA KEV |", "|---|---|---|---|---|"]
-        out += [f"| {c.priority} | {c.cve} | {_code(c.package)} | {_md_escape(c.fixed_version or 'sin corrección')} | {'Sí' if c.in_kev else 'No'} |" for c in cves[:top]]
-        out += ["", "Detalle y corrección automática: `centinel scan`.", ""]
+        out += ["## Dependency vulnerabilities", "", "| Priority | CVE | Package | Fix | In CISA KEV |", "|---|---|---|---|---|"]
+        out += [f"| {c.priority} | {c.cve} | {_code(c.package)} | {_md_escape(c.fixed_version or 'no fix')} | {'Yes' if c.in_kev else 'No'} |" for c in cves[:top]]
+        out += ["", "Details and automatic fix: `centinel scan`.", ""]
 
     used = [f for f in assets if f.crypto and not f.in_test]
     if used:
         groups: dict[str, list[CodeFinding]] = {}
         for f in used:
             groups.setdefault(f.crypto.algorithm, []).append(f)
-        out += ["## Inventario criptográfico", "", "| Algoritmo | Estado | Usos | Archivos |", "|---|---|---|---|"]
-        order = {"shor": 0, "clasico": 1, "resistente": 2}
+        out += ["## Cryptographic inventory", "", "| Algorithm | Status | Uses | Files |", "|---|---|---|---|"]
+        order = {"shor": 0, "weak": 1, "resistant": 2}
         for name, items in sorted(groups.items(), key=lambda kv: (order[ALGORITHMS[kv[0]].status], kv[0])):
             out.append(f"| {name} | {_STATUS[ALGORITHMS[name].status]} | {len(items)} | {len({f.file for f in items})} |")
-        out += ["", "El detalle por ubicación está en `cbom.json` (CycloneDX 1.6).", ""]
+        out += ["", "The details by location are in `cbom.json` (CycloneDX 1.6).", ""]
 
-    out += ["## Cobertura y descartes", ""]
+    out += ["## Coverage and discards", ""]
     if not model:
-        out.append("- Sin LLM solo se aplican las reglas: no se buscan fallos de lógica ni de autorización, ni se siguen datos entre funciones.")
+        out.append("- Without an LLM only the rules apply: logic and authorization flaws are not searched for, and data is not followed across functions.")
     out += [f"- {g}" for g in gaps]
     if rejected:
-        out += ["", f"<details><summary>{len(rejected)} elementos descartados u omitidos</summary>", ""]
-        out += [f"- {_md_escape(r.what)} en `{r.where}`: {_md_escape(r.reason)}" for r in rejected[:100]] + _more(len(rejected), 100) + ["", "</details>"]
+        out += ["", f"<details><summary>{count(len(rejected), 'item')} discarded or skipped</summary>", ""]
+        out += [f"- {_md_escape(r.what)} in `{r.where}`: {_md_escape(r.reason)}" for r in rejected[:100]] + _more(len(rejected), 100) + ["", "</details>"]
     out.append("")
     if warnings:
-        out += ["## Advertencias", ""] + [f"- {w}" for w in warnings] + [""]
-    out += ["---", "Generado por [CentinelAgents](https://github.com/pablojarring/centinelagents). Que no aparezca un problema no "
-            "demuestra que no exista: esta auditoría complementa, no sustituye, una revisión experta.", ""]
+        out += ["## Warnings", ""] + [f"- {w}" for w in warnings] + [""]
+    out += ["---", "Generated by [CentinelAgents](https://github.com/pablojarring/centinelagents). The absence of a problem does not "
+            "prove that it does not exist: this audit complements, and does not replace, an expert review.", ""]
     return "\n".join(out)
 
 
 def audit_pr_body(edits: list[Edit], findings: list[CodeFinding], tests: str) -> str:
     by_id = {f.id: f for f in findings}
-    lines = ["## Correcciones de seguridad y preparación poscuántica", "", "| Prioridad | Hallazgo | Ubicación | Cambio | Riesgo |", "|---|---|---|---|---|"]
+    lines = ["## Security fixes and post-quantum readiness", "", "| Priority | Finding | Location | Change | Risk |", "|---|---|---|---|---|"]
     for e in edits:
         f = by_id[e.finding_id]
         lines.append(f"| {f.priority} | {_md_escape(f.title)} | `{e.file}:{f.line}` | {_md_escape(e.explanation)} | {e.risk.replace('_', ' ')} |")
-    lines += ["", f"**Pruebas:** {tests}", "", "### Antes de hacer merge", "", "- [ ] Las pruebas pasan",
-              "- [ ] Las versiones desplegadas cumplen los requisitos indicados en cada cambio"]
-    if any(e.risk == "migracion_de_datos" for e in edits):
-        lines.append("- [ ] Hay un plan para los datos cifrados con el formato anterior")
-    lines += ["", "_Generado por [CentinelAgents](https://github.com/pablojarring/centinelagents)._"]
+    lines += ["", f"**Tests:** {tests}", "", "### Before merging", "", "- [ ] The tests pass",
+              "- [ ] The deployed versions meet the requirements stated in each change"]
+    if any(e.risk == "data_migration" for e in edits):
+        lines.append("- [ ] There is a plan for the data encrypted in the previous format")
+    lines += ["", "_Generated by [CentinelAgents](https://github.com/pablojarring/centinelagents)._"]
     return "\n".join(lines)

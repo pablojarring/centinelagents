@@ -1,4 +1,4 @@
-"""Reconocimiento: qué archivos hay, en qué lenguaje y cuáles no se analizan (y por qué)."""
+"""Reconnaissance: which files exist, in which language, and which ones are not analyzed (and why)."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def is_test_path(path: str) -> bool:
 
 
 def _list_paths(root: Path) -> list[str]:
-    # fsmonitor desactivado: la configuración de un repositorio ajeno podría usarlo para ejecutar un programa.
+    # fsmonitor disabled: the configuration of someone else's repository could use it to run a program.
     cmd = ["git", "-C", str(root), "-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     proc = subprocess.run(cmd, capture_output=True) if shutil.which("git") else None
     if proc is not None and proc.returncode == 0:
@@ -70,7 +70,7 @@ def _list_paths(root: Path) -> list[str]:
 
 
 def collect(root: str | Path, max_bytes: int = MAX_BYTES) -> tuple[list[SourceFile], list[Rejected]]:
-    """Lee los archivos analizables. No sigue enlaces simbólicos, que podrían salir del repositorio."""
+    """Reads the analyzable files. Does not follow symbolic links, which could leave the repository."""
     root = Path(root)
     files: list[SourceFile] = []
     skipped: list[Rejected] = []
@@ -81,27 +81,27 @@ def collect(root: str | Path, max_bytes: int = MAX_BYTES) -> tuple[list[SourceFi
             continue
         full = root / rel
         if any(part in SKIP_DIRS for part in PurePosixPath(rel).parts[:-1]):
-            skipped.append(Rejected(what="archivo", where=rel, reason="código de terceros o generado"))
+            skipped.append(Rejected(what="file", where=rel, reason="third-party or generated code"))
             continue
         if full.is_symlink() or not full.is_file():
             continue
         if not full.resolve().is_relative_to(root.resolve()):
-            skipped.append(Rejected(what="archivo", where=rel, reason="apunta fuera del repositorio"))
+            skipped.append(Rejected(what="file", where=rel, reason="points outside the repository"))
             continue
         if full.stat().st_size > max_bytes:
-            skipped.append(Rejected(what="archivo", where=rel, reason=f"supera {max_bytes // 1000} KB"))
+            skipped.append(Rejected(what="file", where=rel, reason=f"larger than {max_bytes // 1000} KB"))
             continue
         try:
-            # newline="" conserva los CRLF: los parches deben respetar el archivo original.
+            # newline="" keeps CRLFs: patches must respect the original file.
             with full.open(encoding="utf-8", newline="") as fh:
                 text = fh.read()
         except (UnicodeDecodeError, OSError) as exc:
-            skipped.append(Rejected(what="archivo", where=rel, reason=f"no se pudo leer ({type(exc).__name__})"))
+            skipped.append(Rejected(what="file", where=rel, reason=f"could not be read ({type(exc).__name__})"))
             continue
         if not text.strip() or "\0" in text:
             continue
         if lang == "javascript" and len(text) / (text.count("\n") + 1) > 400:
-            skipped.append(Rejected(what="archivo", where=rel, reason="minificado"))
+            skipped.append(Rejected(what="file", where=rel, reason="minified"))
             continue
         files.append(SourceFile(path=rel, lang=lang, text=text, in_test=is_test_path(rel)))
     return files, skipped

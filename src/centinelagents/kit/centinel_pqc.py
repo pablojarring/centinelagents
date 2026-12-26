@@ -1,22 +1,22 @@
-"""Cifrado y firma híbridos poscuánticos, listos para copiar a tu proyecto.
+"""Post-quantum hybrid encryption and signatures, ready to copy into your project.
 
-Requiere `cryptography>=48`. No implementa criptografía propia: combina primitivas estandarizadas.
+Requires `cryptography>=48`. It implements no cryptography of its own: it combines standardized primitives.
 
-- Cifrado: HPKE (RFC 9180) con KEM híbrido ML-KEM-768 + X25519 y AES-256-GCM. Hay que romper los dos
-  algoritmos para leer un mensaje, así que nunca es más débil que la criptografía clásica actual.
-- Firma: Ed25519 y ML-DSA-65 a la vez. Solo es válida si lo son las dos.
-- Agilidad: cada mensaje indica su suite y la clave que lo cifró, para poder rotar claves y cambiar de
-  algoritmo sin romper los datos antiguos.
+- Encryption: HPKE (RFC 9180) with the hybrid KEM ML-KEM-768 + X25519 and AES-256-GCM. Both algorithms have to
+  be broken to read a message, so it is never weaker than today's classical cryptography.
+- Signatures: Ed25519 and ML-DSA-65 at the same time. A signature is valid only if both halves are.
+- Agility: each message states its suite and the key that encrypted it, so you can rotate keys and change
+  algorithms without breaking old data.
 
-Uso:
+Usage:
 
-    privada = ClaveCifrado.generar()
-    cifrado = cifrar(b"dato", privada.publica(), contexto=b"clientes/v1")
-    claro = descifrar(cifrado, [privada], contexto=b"clientes/v1")
+    private = EncryptionKey.generate()
+    blob = encrypt(b"data", private.public(), context=b"customers/v1")
+    plaintext = decrypt(blob, [private], context=b"customers/v1")
 
-Migrar datos existentes sin interrupciones: pasa en `legado` la función que descifra el formato anterior.
-Los datos nuevos se escriben en formato híbrido, los antiguos se siguen leyendo, y `es_hibrido` permite
-volver a cifrarlos poco a poco. Cuando no quede ninguno, elimina `legado`.
+To migrate existing data without interruptions, pass the function that decrypts the previous format as `legacy`.
+New data is written in the hybrid format, old data can still be read, and `is_hybrid` lets you re-encrypt it
+little by little. Once none is left, remove `legacy`.
 """
 
 from __future__ import annotations
@@ -32,221 +32,223 @@ from cryptography.hazmat.primitives.hpke import (
 )
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-SUITE_768 = 1  # ML-KEM-768 + X25519: recomendada
-SUITE_1024 = 2  # ML-KEM-1024 + P-384: nivel de seguridad 5
+SUITE_768 = 1  # ML-KEM-768 + X25519: recommended
+SUITE_1024 = 2  # ML-KEM-1024 + P-384: security level 5
 _SUITES = {
     SUITE_768: Suite(KEM.MLKEM768_X25519, KDF.HKDF_SHA256, AEAD.AES_256_GCM),
     SUITE_1024: Suite(KEM.MLKEM1024_P384, KDF.HKDF_SHA384, AEAD.AES_256_GCM),
 }
 _MSG, _PRIV, _PUB = b"CPQ1", b"CPQs", b"CPQp"
-_SIG, _SIGPRIV, _SIGPUB = b"CPF1", b"CPFs", b"CPFp"
+_SIG, _SIGPRIV, _SIGPUB = b"CPS1", b"CPSs", b"CPSp"
 _KID = 8
 _ED_SIG = 64
 
 
-class ErrorPQC(ValueError):
-    """Datos con un formato inválido, de una clave desconocida o manipulados."""
+class PQCError(ValueError):
+    """Data with an invalid format, from an unknown key, or tampered with."""
 
 
-def _cabecera(datos: bytes, magia: bytes, minimo: int) -> bytes:
-    if not isinstance(datos, (bytes, bytearray)) or datos[:4] != magia or len(datos) < minimo:
-        raise ErrorPQC("Formato no reconocido.")
-    return bytes(datos[4:])
+def _body(data: bytes, magic: bytes, minimum: int) -> bytes:
+    if not isinstance(data, (bytes, bytearray)) or data[:4] != magic or len(data) < minimum:
+        raise PQCError("Unrecognized format.")
+    return bytes(data[4:])
 
 
-def _kid(publica: bytes) -> bytes:
-    return hashlib.sha256(publica).digest()[:_KID]
+def _kid(public: bytes) -> bytes:
+    return hashlib.sha256(public).digest()[:_KID]
 
 
-# --- Cifrado ---
+# --- Encryption ---
 
 
 @dataclass(frozen=True)
-class ClavePublicaCifrado:
+class PublicEncryptionKey:
     suite: int
     kem: object
-    clasica: object
+    classical: object
 
-    def exportar(self) -> bytes:
+    def export(self) -> bytes:
         if self.suite == SUITE_768:
-            clasica = self.clasica.public_bytes_raw()
+            classical = self.classical.public_bytes_raw()
         else:
-            clasica = self.clasica.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
-        return _PUB + bytes([self.suite]) + self.kem.public_bytes_raw() + clasica
+            classical = self.classical.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+        return _PUB + bytes([self.suite]) + self.kem.public_bytes_raw() + classical
 
     @classmethod
-    def importar(cls, datos: bytes) -> ClavePublicaCifrado:
-        cuerpo = _cabecera(datos, _PUB, 6)
+    def load(cls, data: bytes) -> PublicEncryptionKey:
+        body = _body(data, _PUB, 6)
         try:
-            if cuerpo[0] == SUITE_768:
-                return cls(SUITE_768, mlkem.MLKEM768PublicKey.from_public_bytes(cuerpo[1:1185]),
-                           x25519.X25519PublicKey.from_public_bytes(cuerpo[1185:]))
-            if cuerpo[0] == SUITE_1024:
-                return cls(SUITE_1024, mlkem.MLKEM1024PublicKey.from_public_bytes(cuerpo[1:1569]),
-                           ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), cuerpo[1569:]))
+            if body[0] == SUITE_768:
+                return cls(SUITE_768, mlkem.MLKEM768PublicKey.from_public_bytes(body[1:1185]),
+                           x25519.X25519PublicKey.from_public_bytes(body[1185:]))
+            if body[0] == SUITE_1024:
+                return cls(SUITE_1024, mlkem.MLKEM1024PublicKey.from_public_bytes(body[1:1569]),
+                           ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), body[1569:]))
         except ValueError as exc:
-            raise ErrorPQC("Clave pública dañada.") from exc
-        raise ErrorPQC(f"Suite {cuerpo[0]} no soportada.")
+            raise PQCError("Damaged public key.") from exc
+        raise PQCError(f"Suite {body[0]} is not supported.")
 
     def _hpke(self):
         cls = MLKEM768X25519PublicKey if self.suite == SUITE_768 else MLKEM1024P384PublicKey
-        return cls(self.kem, self.clasica)
+        return cls(self.kem, self.classical)
 
 
 @dataclass(frozen=True)
-class ClaveCifrado:
-    """Clave privada híbrida. `exportar()` devuelve un secreto: guárdalo en un gestor de secretos o KMS."""
+class EncryptionKey:
+    """Hybrid private key. `export()` returns a secret: store it in a secrets manager or KMS."""
 
     suite: int
     kem: object
-    clasica: object
+    classical: object
 
     @classmethod
-    def generar(cls, suite: int = SUITE_768) -> ClaveCifrado:
+    def generate(cls, suite: int = SUITE_768) -> EncryptionKey:
         if suite == SUITE_768:
             return cls(suite, mlkem.MLKEM768PrivateKey.generate(), x25519.X25519PrivateKey.generate())
         if suite == SUITE_1024:
             return cls(suite, mlkem.MLKEM1024PrivateKey.generate(), ec.generate_private_key(ec.SECP384R1()))
-        raise ErrorPQC(f"Suite {suite} no soportada.")
+        raise PQCError(f"Suite {suite} is not supported.")
 
-    def publica(self) -> ClavePublicaCifrado:
-        return ClavePublicaCifrado(self.suite, self.kem.public_key(), self.clasica.public_key())
+    def public(self) -> PublicEncryptionKey:
+        return PublicEncryptionKey(self.suite, self.kem.public_key(), self.classical.public_key())
 
-    def exportar(self) -> bytes:
+    def export(self) -> bytes:
         if self.suite == SUITE_768:
-            clasica = self.clasica.private_bytes_raw()
+            classical = self.classical.private_bytes_raw()
         else:
-            clasica = self.clasica.private_numbers().private_value.to_bytes(48, "big")
-        return _PRIV + bytes([self.suite]) + self.kem.private_bytes_raw() + clasica
+            classical = self.classical.private_numbers().private_value.to_bytes(48, "big")
+        return _PRIV + bytes([self.suite]) + self.kem.private_bytes_raw() + classical
 
     @classmethod
-    def importar(cls, datos: bytes) -> ClaveCifrado:
-        cuerpo = _cabecera(datos, _PRIV, 6)
-        suite, semilla, clasica = cuerpo[0], cuerpo[1:65], cuerpo[65:]
+    def load(cls, data: bytes) -> EncryptionKey:
+        body = _body(data, _PRIV, 6)
+        suite, seed, classical = body[0], body[1:65], body[65:]
         try:
             if suite == SUITE_768:
-                return cls(suite, mlkem.MLKEM768PrivateKey.from_seed_bytes(semilla),
-                           x25519.X25519PrivateKey.from_private_bytes(clasica))
-            if suite == SUITE_1024 and len(clasica) == 48:
-                return cls(suite, mlkem.MLKEM1024PrivateKey.from_seed_bytes(semilla),
-                           ec.derive_private_key(int.from_bytes(clasica, "big"), ec.SECP384R1()))
+                return cls(suite, mlkem.MLKEM768PrivateKey.from_seed_bytes(seed),
+                           x25519.X25519PrivateKey.from_private_bytes(classical))
+            if suite == SUITE_1024 and len(classical) == 48:
+                return cls(suite, mlkem.MLKEM1024PrivateKey.from_seed_bytes(seed),
+                           ec.derive_private_key(int.from_bytes(classical, "big"), ec.SECP384R1()))
         except ValueError as exc:
-            raise ErrorPQC("Clave privada dañada.") from exc
-        raise ErrorPQC(f"Suite {suite} no soportada o clave dañada.")
+            raise PQCError("Damaged private key.") from exc
+        raise PQCError(f"Suite {suite} is not supported or the key is damaged.")
 
     def _hpke(self):
         cls = MLKEM768X25519PrivateKey if self.suite == SUITE_768 else MLKEM1024P384PrivateKey
-        return cls(self.kem, self.clasica)
+        return cls(self.kem, self.classical)
 
 
-def _info(cabecera: bytes, contexto: bytes) -> bytes:
-    # La cabecera queda autenticada: cambiar la suite o el identificador de clave invalida el mensaje.
-    return b"centinel-pqc/cifrado/v1|" + cabecera + b"|" + contexto
+def _info(header: bytes, context: bytes) -> bytes:
+    # The header is authenticated: changing the suite or the key identifier invalidates the message.
+    return b"centinel-pqc/encryption/v1|" + header + b"|" + context
 
 
-def cifrar(claro: bytes, publica: ClavePublicaCifrado, contexto: bytes = b"") -> bytes:
-    """Cifra para el dueño de `publica`. `contexto` no se guarda: hay que pasar el mismo valor al descifrar."""
-    cabecera = _MSG + bytes([publica.suite]) + _kid(publica.exportar())
-    return cabecera + _SUITES[publica.suite].encrypt(claro, publica._hpke(), info=_info(cabecera, contexto))
+def encrypt(plaintext: bytes, public: PublicEncryptionKey, context: bytes = b"") -> bytes:
+    """Encrypts for the owner of `public`. `context` is not stored: pass the same value when decrypting."""
+    header = _MSG + bytes([public.suite]) + _kid(public.export())
+    return header + _SUITES[public.suite].encrypt(plaintext, public._hpke(), info=_info(header, context))
 
 
-def es_hibrido(datos: bytes) -> bool:
-    """Indica si los datos ya usan el formato híbrido (para saber qué falta migrar)."""
-    return datos[:4] == _MSG
+def is_hybrid(data: bytes) -> bool:
+    """Tells whether the data already uses the hybrid format (to know what is left to migrate)."""
+    return data[:4] == _MSG
 
 
-def descifrar(datos: bytes, claves: Iterable[ClaveCifrado], contexto: bytes = b"",
-              legado: Callable[[bytes], bytes] | None = None) -> bytes:
-    """Descifra con la clave que corresponda. `legado` solo se usa si los datos no tienen formato híbrido."""
-    if legado is not None and not es_hibrido(datos):
-        return legado(datos)
-    _cabecera(datos, _MSG, 5 + _KID)
-    cabecera, cuerpo = bytes(datos[: 5 + _KID]), bytes(datos[5 + _KID:])
-    for clave in claves:
-        if clave.suite == cabecera[4] and _kid(clave.publica().exportar()) == cabecera[5:]:
+def decrypt(data: bytes, keys: Iterable[EncryptionKey], context: bytes = b"",
+            legacy: Callable[[bytes], bytes] | None = None) -> bytes:
+    """Decrypts with the matching key. `legacy` is only used if the data is not in the hybrid format."""
+    if legacy is not None and not is_hybrid(data):
+        return legacy(data)
+    _body(data, _MSG, 5 + _KID)
+    header, body = bytes(data[: 5 + _KID]), bytes(data[5 + _KID:])
+    for key in keys:
+        if key.suite == header[4] and _kid(key.public().export()) == header[5:]:
             try:
-                return _SUITES[clave.suite].decrypt(cuerpo, clave._hpke(), info=_info(cabecera, contexto))
-            except Exception as exc:  # InvalidTag o longitud incorrecta: el motivo exacto no se revela
-                raise ErrorPQC("No se pudo descifrar: datos o contexto incorrectos.") from exc
-    raise ErrorPQC("Ninguna de las claves corresponde a este mensaje.")
+                return _SUITES[key.suite].decrypt(body, key._hpke(), info=_info(header, context))
+            except Exception as exc:  # InvalidTag or wrong length: the exact reason is not revealed
+                raise PQCError("Could not decrypt: wrong data or context.") from exc
+    raise PQCError("None of the keys matches this message.")
 
 
-# --- Firma ---
+# --- Signatures ---
 
 
-def _mensaje(datos: bytes, contexto: bytes) -> bytes:
-    return b"centinel-pqc/firma/v1|" + len(contexto).to_bytes(4, "big") + contexto + datos
+def _message(data: bytes, context: bytes) -> bytes:
+    return b"centinel-pqc/signature/v1|" + len(context).to_bytes(4, "big") + context + data
 
 
 @dataclass(frozen=True)
-class ClavePublicaFirma:
+class VerifyingKey:
     ed: ed25519.Ed25519PublicKey
     ml: mldsa.MLDSA65PublicKey
 
-    def exportar(self) -> bytes:
+    def export(self) -> bytes:
         return _SIGPUB + self.ed.public_bytes_raw() + self.ml.public_bytes_raw()
 
     @classmethod
-    def importar(cls, datos: bytes) -> ClavePublicaFirma:
-        cuerpo = _cabecera(datos, _SIGPUB, 37)
+    def load(cls, data: bytes) -> VerifyingKey:
+        body = _body(data, _SIGPUB, 37)
         try:
-            return cls(ed25519.Ed25519PublicKey.from_public_bytes(cuerpo[:32]), mldsa.MLDSA65PublicKey.from_public_bytes(cuerpo[32:]))
+            return cls(ed25519.Ed25519PublicKey.from_public_bytes(body[:32]), mldsa.MLDSA65PublicKey.from_public_bytes(body[32:]))
         except ValueError as exc:
-            raise ErrorPQC("Clave pública de firma dañada.") from exc
+            raise PQCError("Damaged public signing key.") from exc
 
-    def verificar(self, firma: bytes, datos: bytes, contexto: bytes = b"") -> bool:
-        """True solo si la firma clásica y la poscuántica son válidas."""
-        if firma[:4] != _SIG:
+    def verify(self, signature: bytes, data: bytes, context: bytes = b"") -> bool:
+        """True only if both the classical and the post-quantum signatures are valid."""
+        if signature[:4] != _SIG:
             return False
-        mensaje = _mensaje(datos, contexto)
+        message = _message(data, context)
         try:
-            self.ed.verify(firma[4: 4 + _ED_SIG], mensaje)
-            self.ml.verify(firma[4 + _ED_SIG:], mensaje)
+            self.ed.verify(signature[4: 4 + _ED_SIG], message)
+            self.ml.verify(signature[4 + _ED_SIG:], message)
         except (InvalidSignature, ValueError):
             return False
         return True
 
 
 @dataclass(frozen=True)
-class ClaveFirma:
+class SigningKey:
+    """Hybrid private key. `export()` returns a secret: store it in a secrets manager or KMS."""
+
     ed: ed25519.Ed25519PrivateKey
     ml: mldsa.MLDSA65PrivateKey
 
     @classmethod
-    def generar(cls) -> ClaveFirma:
+    def generate(cls) -> SigningKey:
         return cls(ed25519.Ed25519PrivateKey.generate(), mldsa.MLDSA65PrivateKey.generate())
 
-    def publica(self) -> ClavePublicaFirma:
-        return ClavePublicaFirma(self.ed.public_key(), self.ml.public_key())
+    def public(self) -> VerifyingKey:
+        return VerifyingKey(self.ed.public_key(), self.ml.public_key())
 
-    def exportar(self) -> bytes:
+    def export(self) -> bytes:
         return _SIGPRIV + self.ed.private_bytes_raw() + self.ml.private_bytes_raw()
 
     @classmethod
-    def importar(cls, datos: bytes) -> ClaveFirma:
-        cuerpo = _cabecera(datos, _SIGPRIV, 68)
+    def load(cls, data: bytes) -> SigningKey:
+        body = _body(data, _SIGPRIV, 68)
         try:
-            return cls(ed25519.Ed25519PrivateKey.from_private_bytes(cuerpo[:32]), mldsa.MLDSA65PrivateKey.from_seed_bytes(cuerpo[32:]))
+            return cls(ed25519.Ed25519PrivateKey.from_private_bytes(body[:32]), mldsa.MLDSA65PrivateKey.from_seed_bytes(body[32:]))
         except ValueError as exc:
-            raise ErrorPQC("Clave privada de firma dañada.") from exc
+            raise PQCError("Damaged private signing key.") from exc
 
-    def firmar(self, datos: bytes, contexto: bytes = b"") -> bytes:
-        mensaje = _mensaje(datos, contexto)
-        return _SIG + self.ed.sign(mensaje) + self.ml.sign(mensaje)
+    def sign(self, data: bytes, context: bytes = b"") -> bytes:
+        message = _message(data, context)
+        return _SIG + self.ed.sign(message) + self.ml.sign(message)
 
 
-def autoprueba() -> None:
-    """Comprueba que tu instalación de `cryptography` soporta todo lo necesario."""
+def self_test() -> None:
+    """Checks that your `cryptography` installation supports everything needed."""
     for suite in _SUITES:
-        clave = ClaveCifrado.importar(ClaveCifrado.generar(suite).exportar())
-        publica = ClavePublicaCifrado.importar(clave.publica().exportar())
-        if descifrar(cifrar(b"hola", publica, b"ctx"), [clave], b"ctx") != b"hola":
-            raise ErrorPQC(f"La suite {suite} no recupera el mensaje.")
-    firma = ClaveFirma.importar(ClaveFirma.generar().exportar())
-    if not firma.publica().verificar(firma.firmar(b"hola"), b"hola") or firma.publica().verificar(firma.firmar(b"hola"), b"otro"):
-        raise ErrorPQC("La firma híbrida no funciona.")
+        key = EncryptionKey.load(EncryptionKey.generate(suite).export())
+        public = PublicEncryptionKey.load(key.public().export())
+        if decrypt(encrypt(b"hello", public, b"ctx"), [key], b"ctx") != b"hello":
+            raise PQCError(f"Suite {suite} does not recover the message.")
+    signer = SigningKey.load(SigningKey.generate().export())
+    if not signer.public().verify(signer.sign(b"hello"), b"hello") or signer.public().verify(signer.sign(b"hello"), b"other"):
+        raise PQCError("The hybrid signature does not work.")
 
 
 if __name__ == "__main__":
-    autoprueba()
-    print("OK: cifrado híbrido ML-KEM + X25519/P-384 y firma Ed25519 + ML-DSA-65 disponibles.")
+    self_test()
+    print("OK: hybrid ML-KEM + X25519/P-384 encryption and Ed25519 + ML-DSA-65 signatures available.")

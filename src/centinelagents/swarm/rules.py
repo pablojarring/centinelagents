@@ -1,7 +1,7 @@
-"""Motor de reglas deterministas: la base verificable sobre la que razonan los agentes.
+"""Deterministic rule engine: the verifiable base the agents reason on.
 
-Python se analiza con su AST (`pyrules`). El resto de lenguajes usa expresiones regulares sobre el código
-con los comentarios en blanco, de modo que un ejemplo comentado no cuenta como hallazgo.
+Python is analyzed through its AST (`pyrules`). The other languages use regular expressions over the code
+with comments blanked out, so a commented-out example does not count as a finding.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from .catalog import ALGORITHMS, REPLACEMENT, canonical
 from .models import CodeFinding, CryptoUse, Severity, SourceFile, Usage
 
-AGENT_CRYPTO, AGENT_SECRETS, AGENT_INJECTION, AGENT_CONFIG = "criptografia", "secretos", "inyeccion", "configuracion"
+AGENT_CRYPTO, AGENT_SECRETS, AGENT_INJECTION, AGENT_CONFIG = "cryptography", "secrets", "injection", "configuration"
 
 
 @dataclass(frozen=True)
@@ -30,135 +30,135 @@ class RuleMeta:
 
 
 META: dict[str, RuleMeta] = {
-    # --- Poscuántico ---
+    # --- Post-quantum ---
     "PQC-KEX": RuleMeta(
-        AGENT_CRYPTO, "Cifrado o acuerdo de claves vulnerable a un ordenador cuántico", "CWE-327", "HIGH", 0.9,
-        "Shor rompe RSA, Diffie-Hellman y las curvas elípticas. Quien capture hoy este tráfico o estos datos podrá "
-        "descifrarlos cuando exista un ordenador cuántico suficiente (cosechar ahora, descifrar después).",
-        REPLACEMENT["confidencialidad"]),
+        AGENT_CRYPTO, "Encryption or key agreement vulnerable to a quantum computer", "CWE-327", "HIGH", 0.9,
+        "Shor breaks RSA, Diffie-Hellman and elliptic curves. Whoever captures this traffic or data today will be able to "
+        "decrypt it once a sufficient quantum computer exists (harvest now, decrypt later).",
+        REPLACEMENT["confidentiality"]),
     "PQC-SIG": RuleMeta(
-        AGENT_CRYPTO, "Firma digital vulnerable a un ordenador cuántico", "CWE-327", "MEDIUM", 0.9,
-        "Un ordenador cuántico permitiría falsificar estas firmas. No hay riesgo retroactivo sobre lo ya verificado, "
-        "pero sí para firmas que deban seguir siendo válidas muchos años (firmware, documentos, raíces de confianza).",
-        REPLACEMENT["autenticidad"]),
+        AGENT_CRYPTO, "Digital signature vulnerable to a quantum computer", "CWE-327", "MEDIUM", 0.9,
+        "A quantum computer would allow these signatures to be forged. There is no retroactive risk for what was already verified, "
+        "but there is for signatures that must remain valid for many years (firmware, documents, roots of trust).",
+        REPLACEMENT["authenticity"]),
     "PQC-KEY": RuleMeta(
-        AGENT_CRYPTO, "Clave asimétrica clásica de uso no determinado", "CWE-327", "MEDIUM", 0.8,
-        "Se genera o usa una clave vulnerable a Shor y en este archivo no se ve si cifra o firma.",
-        REPLACEMENT["indeterminado"]),
+        AGENT_CRYPTO, "Classical asymmetric key with undetermined use", "CWE-327", "MEDIUM", 0.8,
+        "A key vulnerable to Shor is generated or used, and this file does not show whether it encrypts or signs.",
+        REPLACEMENT["undetermined"]),
     "PQC-TLS": RuleMeta(
-        AGENT_CRYPTO, "Configuración TLS que impide el intercambio de claves poscuántico", "CWE-327", "HIGH", 0.85,
-        "El intercambio híbrido X25519MLKEM768 solo existe en TLS 1.3 y debe estar entre los grupos permitidos. "
-        "Esta configuración fija versiones o curvas clásicas, así que el tráfico capturado hoy será descifrable.",
-        "Permitir TLS 1.3 y poner X25519MLKEM768 como primer grupo, con X25519 como alternativa. "
-        "Requiere OpenSSL ≥ 3.5, Go ≥ 1.24 o equivalente."),
+        AGENT_CRYPTO, "TLS configuration that prevents post-quantum key exchange", "CWE-327", "HIGH", 0.85,
+        "The X25519MLKEM768 hybrid exchange only exists in TLS 1.3 and must be among the allowed groups. "
+        "This configuration pins classical versions or curves, so traffic captured today will be decryptable.",
+        "Allow TLS 1.3 and put X25519MLKEM768 as the first group, with X25519 as the alternative. "
+        "Requires OpenSSL ≥ 3.5, Go ≥ 1.24 or equivalent."),
     "PQC-SSH": RuleMeta(
-        AGENT_CRYPTO, "SSH limitado a intercambios de claves clásicos", "CWE-327", "HIGH", 0.9,
-        "La lista KexAlgorithms excluye los intercambios híbridos poscuánticos que OpenSSH ya ofrece por defecto.",
-        "Poner mlkem768x25519-sha256 al inicio de KexAlgorithms (OpenSSH ≥ 9.9) o eliminar la directiva en OpenSSH ≥ 10."),
+        AGENT_CRYPTO, "SSH limited to classical key exchanges", "CWE-327", "HIGH", 0.9,
+        "The KexAlgorithms list excludes the post-quantum hybrid exchanges that OpenSSH already offers by default.",
+        "Put mlkem768x25519-sha256 at the start of KexAlgorithms (OpenSSH ≥ 9.9) or remove the directive on OpenSSH ≥ 10."),
     "PQC-CERT": RuleMeta(
-        AGENT_CRYPTO, "Certificado con clave clásica en el repositorio", "CWE-327", "LOW", 0.95,
-        "El certificado usa una clave pública vulnerable a Shor.",
-        "Inventariarlo, automatizar su renovación y emitir certificados ML-DSA cuando tu autoridad de certificación los ofrezca."),
+        AGENT_CRYPTO, "Certificate with a classical key in the repository", "CWE-327", "LOW", 0.95,
+        "The certificate uses a public key vulnerable to Shor.",
+        "Inventory it, automate its renewal and issue ML-DSA certificates when your certificate authority offers them."),
     "PQC-DEP": RuleMeta(
-        AGENT_CRYPTO, "Versión que bloquea la migración poscuántica", "CWE-1104", "MEDIUM", 0.9,
-        "La versión declarada no incluye los algoritmos poscuánticos estandarizados por NIST.",
-        "Actualizar a una versión con soporte de ML-KEM y ML-DSA."),
-    # --- Criptografía clásica ---
+        AGENT_CRYPTO, "Version that blocks the post-quantum migration", "CWE-1104", "MEDIUM", 0.9,
+        "The declared version does not include the post-quantum algorithms standardized by NIST.",
+        "Update to a version that supports ML-KEM and ML-DSA."),
+    # --- Classical cryptography ---
     "CRY-HASH": RuleMeta(
-        AGENT_CRYPTO, "Función hash rota", "CWE-328", "MEDIUM", 0.65,
-        "MD5 y SHA-1 tienen colisiones prácticas. Es grave si protege integridad, firmas o identidad; "
-        "menos si solo es una clave de caché.",
-        "Usar SHA-256 o superior. En Python, si no es para seguridad, declararlo con usedforsecurity=False."),
+        AGENT_CRYPTO, "Broken hash function", "CWE-328", "MEDIUM", 0.65,
+        "MD5 and SHA-1 have practical collisions. It is serious if it protects integrity, signatures or identity; "
+        "less so if it is only a cache key.",
+        "Use SHA-256 or higher. In Python, if it is not for security, declare it with usedforsecurity=False."),
     "CRY-CIPHER": RuleMeta(
-        AGENT_CRYPTO, "Cifrado simétrico obsoleto", "CWE-327", "HIGH", 0.9,
-        "DES, 3DES, RC2, RC4 y Blowfish se rompen con recursos clásicos.",
-        "Usar AES-256-GCM o ChaCha20-Poly1305 con nonce único por mensaje."),
+        AGENT_CRYPTO, "Obsolete symmetric encryption", "CWE-327", "HIGH", 0.9,
+        "DES, 3DES, RC2, RC4 and Blowfish can be broken with classical resources.",
+        "Use AES-256-GCM or ChaCha20-Poly1305 with a unique nonce per message."),
     "CRY-ECB": RuleMeta(
-        AGENT_CRYPTO, "Cifrado en modo ECB", "CWE-327", "HIGH", 0.9,
-        "ECB cifra igual los bloques iguales: filtra patrones y no detecta manipulaciones.",
-        "Usar AES-256-GCM con nonce único por mensaje."),
+        AGENT_CRYPTO, "Encryption in ECB mode", "CWE-327", "HIGH", 0.9,
+        "ECB encrypts equal blocks equally: it leaks patterns and does not detect tampering.",
+        "Use AES-256-GCM with a unique nonce per message."),
     "CRY-PWHASH": RuleMeta(
-        AGENT_CRYPTO, "Contraseña protegida con un hash rápido", "CWE-916", "HIGH", 0.8,
-        "Los hashes de propósito general permiten probar miles de millones de contraseñas por segundo.",
-        "Usar Argon2id, scrypt o bcrypt con sal por usuario."),
+        AGENT_CRYPTO, "Password protected with a fast hash", "CWE-916", "HIGH", 0.8,
+        "General-purpose hashes allow billions of passwords to be tried per second.",
+        "Use Argon2id, scrypt or bcrypt with a per-user salt."),
     "CRY-RANDOM": RuleMeta(
-        AGENT_CRYPTO, "Valor secreto generado con un generador predecible", "CWE-338", "HIGH", 0.8,
-        "El generador es predecible a partir de unas pocas salidas; un atacante puede adivinar el token.",
-        "Usar un generador criptográfico (secrets en Python, crypto.randomBytes en Node, SecureRandom en Java)."),
+        AGENT_CRYPTO, "Secret value produced by a predictable generator", "CWE-338", "HIGH", 0.8,
+        "The generator is predictable from a few outputs; an attacker can guess the token.",
+        "Use a cryptographic generator (secrets in Python, crypto.randomBytes in Node, SecureRandom in Java)."),
     "CRY-TLS-VERIFY": RuleMeta(
-        AGENT_CONFIG, "Verificación de certificados TLS desactivada", "CWE-295", "HIGH", 0.9,
-        "Cualquiera en la red puede suplantar al servidor y leer o alterar el tráfico. Ningún algoritmo, "
-        "ni siquiera poscuántico, protege una conexión que no autentica al otro extremo.",
-        "Activar la verificación y, si hay una autoridad interna, añadir su certificado al almacén de confianza."),
+        AGENT_CONFIG, "TLS certificate verification disabled", "CWE-295", "HIGH", 0.9,
+        "Anyone on the network can impersonate the server and read or alter the traffic. No algorithm, "
+        "not even a post-quantum one, protects a connection that does not authenticate the other end.",
+        "Enable verification and, if there is an internal authority, add its certificate to the trust store."),
     "CRY-TLS-OLD": RuleMeta(
-        AGENT_CONFIG, "Versión de TLS/SSL obsoleta permitida", "CWE-326", "HIGH", 0.9,
-        "SSLv3, TLS 1.0 y TLS 1.1 están retirados y tienen ataques conocidos.",
-        "Permitir solo TLS 1.2 y 1.3."),
+        AGENT_CONFIG, "Obsolete TLS/SSL version allowed", "CWE-326", "HIGH", 0.9,
+        "SSLv3, TLS 1.0 and TLS 1.1 are retired and have known attacks.",
+        "Allow only TLS 1.2 and 1.3."),
     "CRY-JWT-VERIFY": RuleMeta(
-        AGENT_CRYPTO, "JWT aceptado sin verificar su firma", "CWE-347", "HIGH", 0.85,
-        "Un token sin verificar puede haber sido fabricado por cualquiera.",
-        "Verificar siempre la firma con una lista explícita de algoritmos."),
-    # --- Secretos ---
+        AGENT_CRYPTO, "JWT accepted without verifying its signature", "CWE-347", "HIGH", 0.85,
+        "An unverified token may have been made up by anyone.",
+        "Always verify the signature with an explicit list of algorithms."),
+    # --- Secrets ---
     "SEC-KEY": RuleMeta(
-        AGENT_SECRETS, "Clave privada en el repositorio", "CWE-321", "CRITICAL", 0.95,
-        "Quien tenga acceso al código (o a su historial) tiene la clave.",
-        "Revocarla y rotarla, sacarla del repositorio y de su historial, y usar un gestor de secretos."),
+        AGENT_SECRETS, "Private key in the repository", "CWE-321", "CRITICAL", 0.95,
+        "Whoever has access to the code (or its history) has the key.",
+        "Revoke and rotate it, remove it from the repository and its history, and use a secrets manager."),
     "SEC-TOKEN": RuleMeta(
-        AGENT_SECRETS, "Credencial de un servicio en el código", "CWE-798", "CRITICAL", 0.95,
-        "El formato coincide con una credencial real de un proveedor.",
-        "Revocarla en el proveedor, rotarla y leerla de un gestor de secretos."),
+        AGENT_SECRETS, "Service credential in the code", "CWE-798", "CRITICAL", 0.95,
+        "The format matches a real credential from a provider.",
+        "Revoke it at the provider, rotate it and read it from a secrets manager."),
     "SEC-PASSWORD": RuleMeta(
-        AGENT_SECRETS, "Secreto escrito en el código", "CWE-798", "HIGH", 0.65,
-        "Parece un secreto literal. Queda en el historial de git aunque se borre después.",
-        "Rotarlo y leerlo de una variable de entorno o un gestor de secretos."),
-    # --- Inyección ---
+        AGENT_SECRETS, "Hard-coded secret", "CWE-798", "HIGH", 0.65,
+        "It looks like a literal secret. It stays in the git history even if it is deleted later.",
+        "Rotate it and read it from an environment variable or a secrets manager."),
+    # --- Injection ---
     "INJ-SQL": RuleMeta(
-        AGENT_INJECTION, "Consulta SQL construida con texto dinámico", "CWE-89", "HIGH", 0.8,
-        "Si alguno de los valores llega de fuera, permite leer o modificar la base de datos.",
-        "Usar parámetros de la consulta en lugar de concatenar o interpolar."),
+        AGENT_INJECTION, "SQL query built with dynamic text", "CWE-89", "HIGH", 0.8,
+        "If any of the values comes from outside, it allows the database to be read or modified.",
+        "Use query parameters instead of concatenating or interpolating."),
     "INJ-CMD": RuleMeta(
-        AGENT_INJECTION, "Comando de sistema construido con texto dinámico", "CWE-78", "HIGH", 0.8,
-        "Si alguno de los valores llega de fuera, permite ejecutar comandos arbitrarios.",
-        "Pasar los argumentos como lista, sin shell."),
+        AGENT_INJECTION, "System command built with dynamic text", "CWE-78", "HIGH", 0.8,
+        "If any of the values comes from outside, it allows arbitrary commands to be executed.",
+        "Pass the arguments as a list, without a shell."),
     "INJ-EVAL": RuleMeta(
-        AGENT_INJECTION, "Evaluación dinámica de código", "CWE-95", "HIGH", 0.65,
-        "Ejecutar texto como código permite tomar el control del proceso si ese texto es manipulable.",
-        "Reemplazar por un parser de datos (ast.literal_eval, JSON) o una tabla de funciones permitidas."),
+        AGENT_INJECTION, "Dynamic code evaluation", "CWE-95", "HIGH", 0.65,
+        "Running text as code allows the process to be taken over if that text can be manipulated.",
+        "Replace it with a data parser (ast.literal_eval, JSON) or a table of allowed functions."),
     "INJ-DESER": RuleMeta(
-        AGENT_INJECTION, "Deserialización insegura", "CWE-502", "HIGH", 0.65,
-        "Deserializar datos manipulables con este formato permite ejecutar código.",
-        "Usar JSON u otro formato de solo datos; si es inevitable, verificar antes una firma o un MAC."),
+        AGENT_INJECTION, "Insecure deserialization", "CWE-502", "HIGH", 0.65,
+        "Deserializing data that can be manipulated in this format allows code execution.",
+        "Use JSON or another data-only format; if unavoidable, verify a signature or a MAC first."),
     "INJ-YAML": RuleMeta(
-        AGENT_INJECTION, "Carga de YAML insegura", "CWE-502", "HIGH", 0.85,
-        "El cargador permite instanciar objetos arbitrarios desde el documento.",
-        "Usar yaml.safe_load."),
+        AGENT_INJECTION, "Insecure YAML loading", "CWE-502", "HIGH", 0.85,
+        "The loader allows arbitrary objects to be instantiated from the document.",
+        "Use yaml.safe_load."),
     "INJ-HTML": RuleMeta(
-        AGENT_INJECTION, "HTML o plantilla generados con texto dinámico", "CWE-79", "MEDIUM", 0.6,
-        "Sin escapar, permite ejecutar scripts en el navegador o código en la plantilla.",
-        "Usar plantillas con autoescape o textContent; sanear si se necesita HTML."),
+        AGENT_INJECTION, "HTML or template generated with dynamic text", "CWE-79", "MEDIUM", 0.6,
+        "Without escaping, it allows scripts to run in the browser or code in the template.",
+        "Use auto-escaping templates or textContent; sanitize if HTML is needed."),
     "INJ-PATH": RuleMeta(
-        AGENT_INJECTION, "Extracción de archivos sin validar rutas", "CWE-22", "MEDIUM", 0.6,
-        "Un archivo comprimido malicioso puede escribir fuera del destino.",
-        'En tarfile, usar extractall(..., filter="data").'),
-    # --- Configuración ---
+        AGENT_INJECTION, "Archive extraction without path validation", "CWE-22", "MEDIUM", 0.6,
+        "A malicious archive can write outside the destination.",
+        'In tarfile, use extractall(..., filter="data").'),
+    # --- Configuration ---
     "CFG-DEBUG": RuleMeta(
-        AGENT_CONFIG, "Modo de depuración activado", "CWE-489", "MEDIUM", 0.7,
-        "Expone trazas internas y, en Flask, una consola que ejecuta código.",
-        "Desactivarlo y controlarlo por variable de entorno."),
+        AGENT_CONFIG, "Debug mode enabled", "CWE-489", "MEDIUM", 0.7,
+        "It exposes internal traces and, in Flask, a console that runs code.",
+        "Turn it off and control it with an environment variable."),
     "CFG-DOCKER-ROOT": RuleMeta(
-        AGENT_CONFIG, "Contenedor que se ejecuta como root", "CWE-250", "LOW", 0.8,
-        "Un fallo en la aplicación da privilegios de root dentro del contenedor.",
-        "Crear un usuario sin privilegios y cambiar a él con USER."),
+        AGENT_CONFIG, "Container running as root", "CWE-250", "LOW", 0.8,
+        "A flaw in the application gives root privileges inside the container.",
+        "Create an unprivileged user and switch to it with USER."),
     "CFG-PIPE-SH": RuleMeta(
-        AGENT_CONFIG, "Descarga ejecutada sin verificar", "CWE-494", "MEDIUM", 0.75,
-        "Se ejecuta lo que devuelva el servidor en ese momento, sin comprobar su integridad.",
-        "Fijar la versión y verificar un hash o una firma antes de ejecutar."),
+        AGENT_CONFIG, "Download executed without verification", "CWE-494", "MEDIUM", 0.75,
+        "Whatever the server returns at that moment is executed, without checking its integrity.",
+        "Pin the version and verify a hash or a signature before running it."),
     "CFG-GHA-INJ": RuleMeta(
-        AGENT_CONFIG, "Inyección en un workflow de GitHub Actions", "CWE-94", "HIGH", 0.85,
-        "Un título, rama o comentario controlado por un tercero se inserta en el script y se ejecuta.",
-        "Pasar el valor por una variable de entorno (env:) y usarla entre comillas."),
+        AGENT_CONFIG, "Injection in a GitHub Actions workflow", "CWE-94", "HIGH", 0.85,
+        "A title, branch or comment controlled by a third party is inserted into the script and executed.",
+        "Pass the value through an environment variable (env:) and use it in quotes."),
     "INV-CRYPTO": RuleMeta(
-        AGENT_CRYPTO, "Uso criptográfico inventariado", "", "INFO", 0.9, "Algoritmo sin debilidad conocida.", ""),
+        AGENT_CRYPTO, "Inventoried cryptographic use", "", "INFO", 0.9, "Algorithm with no known weakness.", ""),
 }
 
 
@@ -176,25 +176,25 @@ def make(rule: str, sf: SourceFile, line: int, *, crypto: CryptoUse | None = Non
     )
 
 
-def crypto_finding(sf: SourceFile, line: int, algorithm: str, usage: Usage = "indeterminado", *,
+def crypto_finding(sf: SourceFile, line: int, algorithm: str, usage: Usage = "undetermined", *,
                    key_size: int | None = None, curve: str | None = None) -> CodeFinding:
-    """Elige la regla según lo que el catálogo dice del algoritmo y del uso."""
+    """Chooses the rule based on what the catalog says about the algorithm and its use."""
     info = ALGORITHMS[algorithm]
     use = CryptoUse(algorithm=algorithm, usage=usage, key_size=key_size, curve=curve)
     if algorithm == "AES-ECB":
         return make("CRY-ECB", sf, line, crypto=use)
-    if info.status == "resistente":
+    if info.status == "resistant":
         return make("INV-CRYPTO", sf, line, crypto=use)
-    if info.status == "clasico":
+    if info.status == "weak":
         return make("CRY-HASH" if info.primitive == "hash" else "CRY-CIPHER", sf, line, crypto=use)
-    rule = {"confidencialidad": "PQC-KEX", "autenticidad": "PQC-SIG"}.get(usage, "PQC-KEY")
+    rule = {"confidentiality": "PQC-KEX", "authenticity": "PQC-SIG"}.get(usage, "PQC-KEY")
     if key_size and key_size < 2048 and algorithm.startswith(("RSA", "DSA", "DH")):
         return make(rule, sf, line, crypto=use, severity="CRITICAL",
-                    note=f"Además, {key_size} bits es insuficiente incluso frente a ordenadores clásicos.")
+                    note=f"Also, {key_size} bits is not enough even against classical computers.")
     return make(rule, sf, line, crypto=use)
 
 
-# --- Comentarios ---
+# --- Comments ---
 
 _C_TOKENS = re.compile(
     r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|(?P<c>//[^\n]*|/\*.*?\*/)', re.S)
@@ -204,7 +204,7 @@ _HASH_LANGS = {"shell", "yaml", "conf", "docker", "requirements", "ruby"}
 
 
 def blank_comments(text: str, lang: str) -> str:
-    """Sustituye los comentarios por espacios sin mover líneas ni columnas."""
+    """Replaces comments with spaces without moving lines or columns."""
     def blank(m: re.Match) -> str:
         return re.sub(r"[^\n]", " ", m.group(0)) if m.group("c") else m.group(0)
 
@@ -215,16 +215,16 @@ def blank_comments(text: str, lang: str) -> str:
     return text
 
 
-# --- Reglas criptográficas por lenguaje: (lenguajes, patrón, algoritmo, uso) ---
-# Si el algoritmo es None se toma del grupo "a" y se normaliza con el catálogo.
+# --- Cryptographic rules by language: (languages, pattern, algorithm, usage) ---
+# If the algorithm is None it is taken from group "a" and normalized with the catalog.
 
-C, A, U = "confidencialidad", "autenticidad", "indeterminado"
+C, A, U = "confidentiality", "authenticity", "undetermined"
 _JCA_SIG = r'Signature\s*\.\s*getInstance\(\s*"[^"]*'
 
 CRYPTO_RULES: list[tuple[str, str, str | None, Usage]] = [
     # JavaScript / TypeScript
     ("javascript", r"generateKeyPair(?:Sync)?\(\s*['\"]rsa['\"]", "RSA", U),
-    ("javascript", r"generateKeyPair(?:Sync)?\(\s*['\"]rsa-pss['\"]", "RSA-Firma", A),
+    ("javascript", r"generateKeyPair(?:Sync)?\(\s*['\"]rsa-pss['\"]", "RSA-Signature", A),
     ("javascript", r"generateKeyPair(?:Sync)?\(\s*['\"]ec['\"]", "EC", U),
     ("javascript", r"generateKeyPair(?:Sync)?\(\s*['\"]dsa['\"]", "DSA", A),
     ("javascript", r"generateKeyPair(?:Sync)?\(\s*['\"](?P<a>ed25519|ed448)['\"]", None, A),
@@ -233,7 +233,7 @@ CRYPTO_RULES: list[tuple[str, str, str | None, Usage]] = [
     ("javascript", r"\bcreateECDH\(", "ECDH", C),
     ("javascript", r"\b(?:createDiffieHellman(?:Group)?|getDiffieHellman)\(", "DH", C),
     ("javascript", r"\b(?:publicEncrypt|privateDecrypt)\(", "RSA-OAEP", C),
-    ("javascript", r"\bcreate(?:Sign|Verify)\(\s*['\"]RSA", "RSA-Firma", A),
+    ("javascript", r"\bcreate(?:Sign|Verify)\(\s*['\"]RSA", "RSA-Signature", A),
     ("javascript", r"\bname\s*:\s*['\"]RSA-OAEP['\"]", "RSA-OAEP", C),
     ("javascript", r"\bname\s*:\s*['\"](?P<a>RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA|Ed25519)['\"]", None, A),
     ("javascript", r"\bname\s*:\s*['\"](?P<a>ECDH|X25519)['\"]", None, C),
@@ -242,10 +242,10 @@ CRYPTO_RULES: list[tuple[str, str, str | None, Usage]] = [
     ("javascript", r"\bnew\s+(?:elliptic\.)?EC\(\s*['\"]", "EC", U),
     ("javascript", r"\bnacl\s*\.\s*box\b", "X25519", C),
     ("javascript", r"\bnacl\s*\.\s*sign\b", "Ed25519", A),
-    ("javascript", r"\balgorithms?['\"]?\s*:\s*\[?\s*['\"](?:RS|PS)(?:256|384|512)['\"]", "RSA-Firma", A),
+    ("javascript", r"\balgorithms?['\"]?\s*:\s*\[?\s*['\"](?:RS|PS)(?:256|384|512)['\"]", "RSA-Signature", A),
     ("javascript", r"\balgorithms?['\"]?\s*:\s*\[?\s*['\"]ES(?:256K?|384|512)['\"]", "ECDSA", A),
-    ("javascript", r"\bsetProtectedHeader\(\s*\{[^}]*alg['\"]?\s*:\s*['\"](?:RS|PS)\d", "RSA-Firma", A),
-    ("javascript", r"\bcreateHash\(\s*['\"](?P<a>md4|md5|sha1|sha256|sha384|sha512)['\"]", None, "integridad"),
+    ("javascript", r"\bsetProtectedHeader\(\s*\{[^}]*alg['\"]?\s*:\s*['\"](?:RS|PS)\d", "RSA-Signature", A),
+    ("javascript", r"\bcreateHash\(\s*['\"](?P<a>md4|md5|sha1|sha256|sha384|sha512)['\"]", None, "integrity"),
     ("javascript", r"\bcreate(?:Cipher|Decipher)(?:iv)?\(\s*['\"]aes-\d+-ecb['\"]", "AES-ECB", C),
     ("javascript", r"\bcreate(?:Cipher|Decipher)(?:iv)?\(\s*['\"](?P<a>aes-(?:128|192|256))-(?!ecb)", None, C),
     ("javascript", r"\bcreate(?:Cipher|Decipher)(?:iv)?\(\s*['\"](?:des-ede|des3)", "3DES", C),
@@ -267,16 +267,16 @@ CRYPTO_RULES: list[tuple[str, str, str | None, Usage]] = [
     ("java", r'Cipher\s*\.\s*getInstance\(\s*"(?P<a>DESede|DES|RC4|ARCFOUR|RC2|Blowfish)\b', None, C),
     ("java", _JCA_SIG + r"with(?:ECDSA)", "ECDSA", A),
     ("java", _JCA_SIG + r"withDSA", "DSA", A),
-    ("java", _JCA_SIG + r"(?:withRSA|RSASSA-PSS)", "RSA-Firma", A),
+    ("java", _JCA_SIG + r"(?:withRSA|RSASSA-PSS)", "RSA-Signature", A),
     ("java", _JCA_SIG + r"Ed(?:DSA|25519|448)", "Ed25519", A),
     ("java", _JCA_SIG + r"ML-DSA", "ML-DSA", A),
-    ("java", r'MessageDigest\s*\.\s*getInstance\(\s*"(?P<a>MD4|MD5|SHA-?1|SHA-?256|SHA-?384|SHA-?512)"', None, "integridad"),
-    ("java", r"\bSignatureAlgorithm\s*\.\s*(?:RS|PS)\d{3}\b|\bAlgorithm\s*\.\s*RSA\d{3}\(", "RSA-Firma", A),
+    ("java", r'MessageDigest\s*\.\s*getInstance\(\s*"(?P<a>MD4|MD5|SHA-?1|SHA-?256|SHA-?384|SHA-?512)"', None, "integrity"),
+    ("java", r"\bSignatureAlgorithm\s*\.\s*(?:RS|PS)\d{3}\b|\bAlgorithm\s*\.\s*RSA\d{3}\(", "RSA-Signature", A),
     ("java", r"\bSignatureAlgorithm\s*\.\s*ES\d{3}\b|\bAlgorithm\s*\.\s*ECDSA\d{3}\(", "ECDSA", A),
     # Go
     ("go", r"\brsa\.Generate(?:MultiPrime)?Key\(", "RSA", U),
     ("go", r"\brsa\.(?:En|De)crypt(?:OAEP|PKCS1v15)\w*\(", "RSA-OAEP", C),
-    ("go", r"\brsa\.(?:Sign|Verify)\w+\(", "RSA-Firma", A),
+    ("go", r"\brsa\.(?:Sign|Verify)\w+\(", "RSA-Signature", A),
     ("go", r"\becdsa\.(?:GenerateKey|Sign|SignASN1|Verify|VerifyASN1)\(", "ECDSA", A),
     ("go", r"\becdh\.P(?:256|384|521)\(\)", "ECDH", C),
     ("go", r"\becdh\.X25519\(\)|\bcurve25519\.(?:X25519|ScalarMult|ScalarBaseMult)\(|\bbox\.(?:Seal|Open|GenerateKey)\w*\(", "X25519", C),
@@ -284,12 +284,12 @@ CRYPTO_RULES: list[tuple[str, str, str | None, Usage]] = [
     ("go", r"\bmlkem\.(?:Generate|New(?:En|De)capsulation)Key(?P<a>768|1024)\(", "ML-KEM", C),
     ("go", r"\bhpke\.MLKEM\w+\(\)", "ML-KEM", C),
     ("go", r"\bmldsa\.(?:GenerateKey|MLDSA\d+)\(", "ML-DSA", A),
-    ("go", r"\b(?P<a>md5|sha1|sha256|sha512)\.(?:New|Sum\w*)\(", None, "integridad"),
+    ("go", r"\b(?P<a>md5|sha1|sha256|sha512)\.(?:New|Sum\w*)\(", None, "integrity"),
     ("go", r"\bdes\.NewCipher\(", "DES", C),
     ("go", r"\bdes\.NewTripleDESCipher\(", "3DES", C),
     ("go", r"\brc4\.NewCipher\(", "RC4", C),
     ("go", r"\baes\.NewCipher\(", "AES", C),
-    ("go", r"\bjwt\.SigningMethod(?:RS|PS)\d{3}\b", "RSA-Firma", A),
+    ("go", r"\bjwt\.SigningMethod(?:RS|PS)\d{3}\b", "RSA-Signature", A),
     ("go", r"\bjwt\.SigningMethodES\d{3}\b", "ECDSA", A),
     # Rust
     ("rust", r"\bRsaPrivateKey::(?:new|from_\w+)\(|\bRsa::generate\w*\(", "RSA", U),
@@ -298,15 +298,15 @@ CRYPTO_RULES: list[tuple[str, str, str | None, Usage]] = [
     ("rust", r"\bagreement::(?:X25519|ECDH_P\d+)\b", "ECDH", C),
     ("rust", r"\bEd25519KeyPair::\w+\(|\bed25519_dalek::", "Ed25519", A),
     ("rust", r"\bEcdsaKeyPair::\w+\(|\b(?:p256|p384|k256)::ecdsa\b", "ECDSA", A),
-    ("rust", r"\b[Mm]d5::(?:compute|new|digest)\(", "MD5", "integridad"),
-    ("rust", r"\b[Ss]ha1::(?:new|digest)\(", "SHA-1", "integridad"),
+    ("rust", r"\b[Mm]d5::(?:compute|new|digest)\(", "MD5", "integrity"),
+    ("rust", r"\b[Ss]ha1::(?:new|digest)\(", "SHA-1", "integrity"),
     ("rust", r"\bMlKem(?P<a>512|768|1024)\b", "ML-KEM", C),
     # C#
     ("csharp", r"\bRSA\.Create\(|\bnew\s+RSA(?:CryptoServiceProvider|Cng)\(", "RSA", U),
     ("csharp", r"\bECDsa\.Create\(|\bnew\s+ECDsaCng\(", "ECDSA", A),
     ("csharp", r"\bECDiffieHellman\.Create\(|\bnew\s+ECDiffieHellmanCng\(", "ECDH", C),
     ("csharp", r"\bDSA\.Create\(", "DSA", A),
-    ("csharp", r"\b(?P<a>MD5|SHA1|SHA256|SHA384|SHA512)\.(?:Create|HashData)\(", None, "integridad"),
+    ("csharp", r"\b(?P<a>MD5|SHA1|SHA256|SHA384|SHA512)\.(?:Create|HashData)\(", None, "integrity"),
     ("csharp", r"\bnew\s+(?P<a>MD5|SHA1|DES|TripleDES|RC2)CryptoServiceProvider\(", None, U),
     ("csharp", r"\b(?P<a>TripleDES|DES|RC2)\.Create\(", None, C),
     ("csharp", r"\bCipherMode\.ECB\b", "AES-ECB", C),
@@ -315,26 +315,26 @@ CRYPTO_RULES: list[tuple[str, str, str | None, Usage]] = [
     # PHP
     ("php", r"\bopenssl_pkey_new\(", "RSA", U),
     ("php", r"\bopenssl_(?:public_encrypt|private_decrypt|seal)\(", "RSA-OAEP", C),
-    ("php", r"\bopenssl_(?:sign|verify)\(", "RSA-Firma", A),
+    ("php", r"\bopenssl_(?:sign|verify)\(", "RSA-Signature", A),
     ("php", r"\bsodium_crypto_(?:box|kx)\w*\(", "X25519", C),
     ("php", r"\bsodium_crypto_sign\w*\(", "Ed25519", A),
-    ("php", r"(?<![\w>:$])(?P<a>md5|sha1)\(", None, "integridad"),
+    ("php", r"(?<![\w>:$])(?P<a>md5|sha1)\(", None, "integrity"),
     # Ruby
     ("ruby", r"\bOpenSSL::PKey::RSA\b", "RSA", U),
     ("ruby", r"\bOpenSSL::PKey::EC\b", "EC", U),
     ("ruby", r"\bOpenSSL::PKey::DH\b", "DH", C),
-    ("ruby", r"\bDigest::(?P<a>MD5|SHA1|SHA256|SHA512)\b", None, "integridad"),
+    ("ruby", r"\bDigest::(?P<a>MD5|SHA1|SHA256|SHA512)\b", None, "integrity"),
     # C / C++
     ("c", r"\bRSA_generate_key(?:_ex)?\s*\(|\bEVP_RSA_gen\s*\(|\bEVP_PKEY_CTX_set_rsa_keygen_bits\s*\(", "RSA", U),
     ("c", r"\bRSA_(?:public_encrypt|private_decrypt)\s*\(", "RSA-OAEP", C),
-    ("c", r"\bRSA_(?:sign|verify)\s*\(", "RSA-Firma", A),
+    ("c", r"\bRSA_(?:sign|verify)\s*\(", "RSA-Signature", A),
     ("c", r"\bECDSA_(?:do_)?(?:sign|verify)\w*\s*\(", "ECDSA", A),
     ("c", r"\bECDH_compute_key\s*\(", "ECDH", C),
     ("c", r"\bEC_KEY_generate_key\s*\(|\bEVP_EC_gen\s*\(", "EC", U),
     ("c", r"\bDH_(?:generate_key|compute_key)\s*\(", "DH", C),
     ("c", r"\bcrypto_(?:box|kx)_\w*(?:keypair|easy|seal|keys)\s*\(", "X25519", C),
-    ("c", r"\b(?:EVP_md5|MD5_Init|MD5)\s*\(", "MD5", "integridad"),
-    ("c", r"\b(?:EVP_sha1|SHA1_Init|SHA1)\s*\(", "SHA-1", "integridad"),
+    ("c", r"\b(?:EVP_md5|MD5_Init|MD5)\s*\(", "MD5", "integrity"),
+    ("c", r"\b(?:EVP_sha1|SHA1_Init|SHA1)\s*\(", "SHA-1", "integrity"),
     ("c", r"\bEVP_des_ede3\w*\s*\(", "3DES", C),
     ("c", r"\bEVP_des_(?!ede)\w*\s*\(", "DES", C),
     ("c", r"\bEVP_rc4\s*\(", "RC4", C),
@@ -342,7 +342,7 @@ CRYPTO_RULES: list[tuple[str, str, str | None, Usage]] = [
     ("c", r"\bOQS_KEM_new\s*\(", "ML-KEM", C),
 ]
 
-# --- Resto de reglas: (regla, lenguajes, patrón) ---
+# --- Other rules: (rule, languages, pattern) ---
 _SQL_START = r"\s*(?i:select\s|insert\s+into|update\s|delete\s+from|drop\s|alter\s|create\s)"
 
 PATTERN_RULES: list[tuple[str, str, str]] = [
@@ -417,12 +417,12 @@ def scan_patterns(sf: SourceFile) -> Iterator[CodeFinding]:
             continue
         for m in rx.finditer(text):
             start = m.start() + len(m.group(0)) - len(m.group(0).lstrip())
-            crypto = CryptoUse(algorithm="ECDH", usage="confidencialidad") if rule in {"PQC-TLS", "PQC-SSH"} else None
+            crypto = CryptoUse(algorithm="ECDH", usage="confidentiality") if rule in {"PQC-TLS", "PQC-SSH"} else None
             yield make(rule, sf, _line(text, start), crypto=crypto)
 
 
 def _key_size(lang: str, text: str, m: re.Match) -> int | None:
-    """Tamaño de clave RSA cuando aparece como literal junto a la llamada."""
+    """RSA key size when it appears as a literal next to the call."""
     window = text[m.end(): m.end() + 200]
     rx = {
         "javascript": r"^[^)]*?modulusLength\s*:\s*(\d{3,5})",
@@ -435,7 +435,7 @@ def _key_size(lang: str, text: str, m: re.Match) -> int | None:
     return int(hit.group(1)) if hit else None
 
 
-# --- Secretos ---
+# --- Secrets ---
 
 _PEM_PRIVATE = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:\\n|\s)*(?P<v>[A-Za-z0-9+/=][^-]{20,})")
 _TOKENS = re.compile(
@@ -459,14 +459,14 @@ def _entropy(s: str) -> float:
 def _looks_secret(value: str) -> bool:
     if _PLACEHOLDER.search(value) or " " in value or "/" in value[:1]:
         return False
-    # Un identificador (snake_case, puntos) sin dígitos suele ser el nombre de un campo, no un secreto.
+    # An identifier (snake_case, dots) without digits is usually a field name, not a secret.
     if re.fullmatch(r"[A-Za-z_.:-]+|[A-Z][A-Z0-9_]+", value):
         return False
     return _entropy(value) >= 2.8
 
 
 def find_secrets(text: str, lang: str) -> list[tuple[str, int, int]]:
-    """Devuelve (regla, inicio, fin) del valor secreto, sin solaparse."""
+    """Returns (rule, start, end) of the secret value, without overlaps."""
     hits = [("SEC-KEY", *m.span("v")) for m in _PEM_PRIVATE.finditer(text)]
     hits += [("SEC-TOKEN", *m.span("v")) for m in _TOKENS.finditer(text) if not _PLACEHOLDER.search(m.group("v"))]
     generic = [_ASSIGNED, _URL_CREDS] + ([_UNQUOTED] if lang in {"conf", "yaml", "shell"} else [])
@@ -478,9 +478,9 @@ def find_secrets(text: str, lang: str) -> list[tuple[str, int, int]]:
 
 
 def redact(text: str, lang: str = "conf") -> str:
-    """Quita los secretos antes de enviar código a un LLM o escribirlo en un informe. Conserva las líneas."""
+    """Removes secrets before sending code to an LLM or writing it in a report. Keeps the lines."""
     for _, start, end in reversed(find_secrets(text, lang)):
-        text = text[:start] + "[REDACTADO]" + "\n" * text.count("\n", start, end) + text[end:]
+        text = text[:start] + "[REDACTED]" + "\n" * text.count("\n", start, end) + text[end:]
     return text
 
 
@@ -490,13 +490,13 @@ def scan_secrets(sf: SourceFile) -> Iterator[CodeFinding]:
         begin = sf.text.rfind("\n", 0, start) + 1
         end = sf.text.find("\n", start)
         raw = sf.text[begin: end if end != -1 else len(sf.text)]
-        snippet = "clave privada PEM [REDACTADO]" if rule == "SEC-KEY" else redact(raw, sf.lang).strip()[:240]
-        if rule != "SEC-KEY" and "[REDACTADO]" not in snippet:
-            snippet = "[REDACTADO]"
+        snippet = "PEM private key [REDACTED]" if rule == "SEC-KEY" else redact(raw, sf.lang).strip()[:240]
+        if rule != "SEC-KEY" and "[REDACTED]" not in snippet:
+            snippet = "[REDACTED]"
         yield make(rule, sf, line, snippet=snippet)
 
 
-# --- Reglas estructurales ---
+# --- Structural rules ---
 
 _GHA_UNTRUSTED = re.compile(
     r"\$\{\{[^}]*github\.(?:head_ref|event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.(?:ref|label))"
@@ -531,24 +531,24 @@ def _version_tuple(v: str) -> tuple[int, ...]:
 
 
 _JS_CRYPTO_LIBS = {
-    "elliptic": "solo curvas elípticas clásicas", "node-rsa": "solo RSA", "jsrsasign": "solo firmas clásicas",
-    "node-forge": "sin ML-KEM ni ML-DSA", "crypto-js": "sin mantenimiento",
+    "elliptic": "classical elliptic curves only", "node-rsa": "RSA only", "jsrsasign": "classical signatures only",
+    "node-forge": "no ML-KEM or ML-DSA", "crypto-js": "unmaintained",
 }
 
 
 def scan_dependencies(sf: SourceFile) -> Iterator[CodeFinding]:
-    """Versiones declaradas que no pueden hacer criptografía poscuántica."""
+    """Declared versions that cannot do post-quantum cryptography."""
     text = blank_comments(sf.text, sf.lang)
     if sf.lang == "requirements" or sf.path.endswith("pyproject.toml"):
         for m in re.finditer(r"""(?im)^\s*["']?cryptography\s*(?:==|~=|<=?)\s*(\d[\w.]*)""", text):
             if _version_tuple(m.group(1)) < (48,):
-                yield make("PQC-DEP", sf, _line(text, m.start(1)), note="cryptography incluye ML-KEM y ML-DSA en sus paquetes desde la versión 48.")
+                yield make("PQC-DEP", sf, _line(text, m.start(1)), note="cryptography ships ML-KEM and ML-DSA in its packages since version 48.")
         for m in re.finditer(r"""(?im)^\s*["']?(pycrypto)\b(?!dome)""", text):
-            yield make("PQC-DEP", sf, _line(text, m.start(1)), severity="HIGH", note="pycrypto está abandonado y tiene vulnerabilidades conocidas.")
+            yield make("PQC-DEP", sf, _line(text, m.start(1)), severity="HIGH", note="pycrypto is abandoned and has known vulnerabilities.")
     elif sf.lang == "gomod":
         m = re.search(r"(?m)^go\s+(\d+\.\d+)", text)
         if m and _version_tuple(m.group(1)) < (1, 24):
-            yield make("PQC-DEP", sf, _line(text, m.start()), note="Go incluye ML-KEM y activa X25519MLKEM768 en TLS desde la versión 1.24.")
+            yield make("PQC-DEP", sf, _line(text, m.start()), note="Go includes ML-KEM and enables X25519MLKEM768 in TLS since version 1.24.")
     elif sf.path.endswith("package.json"):
         for m in re.finditer(r'"(' + "|".join(map(re.escape, _JS_CRYPTO_LIBS)) + r')"\s*:\s*"', text):
             yield make("PQC-DEP", sf, _line(text, m.start()), note=f"{m.group(1)}: {_JS_CRYPTO_LIBS[m.group(1)]}.")
@@ -556,7 +556,7 @@ def scan_dependencies(sf: SourceFile) -> Iterator[CodeFinding]:
         m = re.search(r"<(?:java\.version|maven\.compiler\.(?:release|source))>\s*([\d.]+)", text)
         if m and _version_tuple(m.group(1).removeprefix("1."))[0] < 24:
             yield make("PQC-DEP", sf, _line(text, m.start()), severity="LOW",
-                       note="El JDK incluye ML-KEM y ML-DSA desde la versión 24; antes hace falta Bouncy Castle.")
+                       note="The JDK includes ML-KEM and ML-DSA since version 24; earlier versions need Bouncy Castle.")
 
 
 def scan_certificates(sf: SourceFile) -> Iterator[CodeFinding]:
@@ -572,20 +572,20 @@ def scan_certificates(sf: SourceFile) -> Iterator[CodeFinding]:
         try:
             cert = x509.load_pem_x509_certificate(m.group(0).encode())
             key = cert.public_key()
-        except Exception:  # PEM de ejemplo o corrupto: no es un certificado utilizable
+        except Exception:  # sample or corrupt PEM: not a usable certificate
             continue
         algo = kinds.get(type(key).__name__)
         if algo:
-            use = CryptoUse(algorithm=algo, usage="autenticidad", key_size=getattr(key, "key_size", None))
-            yield make("PQC-CERT", sf, _line(sf.text, m.start()), crypto=use, snippet="certificado X.509",
-                       note=f"Clave {algo}, vence el {cert.not_valid_after_utc:%Y-%m-%d}.")
+            use = CryptoUse(algorithm=algo, usage="authenticity", key_size=getattr(key, "key_size", None))
+            yield make("PQC-CERT", sf, _line(sf.text, m.start()), crypto=use, snippet="X.509 certificate",
+                       note=f"{algo} key, expires on {cert.not_valid_after_utc:%Y-%m-%d}.")
 
 
-# --- Punto de entrada ---
+# --- Entry point ---
 
 
 def _resolve_usage(sf: SourceFile, found: list[CodeFinding]) -> list[CodeFinding]:
-    """Usa el resto del archivo para decidir si una clave ambigua cifra o firma, y para reconocer híbridos."""
+    """Uses the rest of the file to decide whether an ambiguous key encrypts or signs, and to recognize hybrids."""
     rules = {f.rule for f in found}
     algos = {f.crypto.algorithm for f in found if f.crypto}
     has_kem = any(a.startswith(("ML-KEM", "X25519MLKEM")) for a in algos)
@@ -594,16 +594,16 @@ def _resolve_usage(sf: SourceFile, found: list[CodeFinding]) -> list[CodeFinding
     for f in found:
         algo = f.crypto.algorithm if f.crypto else ""
         if f.rule == "PQC-KEY" and rules & {"PQC-KEX", "PQC-SIG"}:
-            # Ante la duda gana la confidencialidad: es la que tiene riesgo retroactivo.
-            usage: Usage = "confidencialidad" if "PQC-KEX" in rules else "autenticidad"
+            # When in doubt confidentiality wins: it is the one with retroactive risk.
+            usage: Usage = "confidentiality" if "PQC-KEX" in rules else "authenticity"
             f = crypto_finding(sf, f.line, algo, usage, key_size=f.crypto.key_size, curve=f.crypto.curve)
         hybrid = (f.rule == "PQC-KEX" and has_kem and algo in {"X25519", "X448", "ECDH", "EC"}) or (
             f.rule == "PQC-SIG" and has_pq_sig and algo in {"Ed25519", "Ed448", "ECDSA", "EC"})
         if hybrid:
             f = f.model_copy(update={
                 "severity": "LOW", "confidence": 0.5,
-                "explanation": "Aparece junto a un algoritmo poscuántico: probablemente es la mitad clásica de un esquema "
-                               "híbrido. Conviene confirmar que ambos secretos se combinan y que no hay una ruta solo clásica."})
+                "explanation": "It appears next to a post-quantum algorithm: it is probably the classical half of a hybrid "
+                               "scheme. Confirm that both secrets are combined and that there is no classical-only path."})
         out.append(f)
     return out
 

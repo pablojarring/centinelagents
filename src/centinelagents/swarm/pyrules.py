@@ -1,4 +1,4 @@
-"""Reglas para Python sobre el AST: resuelve imports y alias, e ignora comentarios y cadenas."""
+"""Rules for Python on the AST: resolves imports and aliases, and ignores comments and strings."""
 
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from .rules import crypto_finding, make
 _ASYM = "cryptography.hazmat.primitives.asymmetric."
 _SECRET_VAR = re.compile(r"(?i)(token|secret|passw|nonce|otp|salt|session_?id|api_?key)")
 _SQL = re.compile(r"(?i)^\s*(select\s|insert\s+into\s|update\s|delete\s+from\s|drop\s|alter\s|create\s|with\s+\w+\s+as\s)")
-C, A, U = "confidencialidad", "autenticidad", "indeterminado"
+C, A, U = "confidentiality", "authenticity", "undetermined"
 
-# Llamadas con significado criptográfico fijo: nombre completo -> (algoritmo, uso)
+# Calls with a fixed cryptographic meaning: full name -> (algorithm, usage)
 CALLS: dict[str, tuple[str, Usage]] = {
     _ASYM + "rsa.generate_private_key": ("RSA", U),
     _ASYM + "ec.generate_private_key": ("EC", U),
@@ -29,7 +29,7 @@ CALLS: dict[str, tuple[str, Usage]] = {
     _ASYM + "ed25519.Ed25519PrivateKey.generate": ("Ed25519", A),
     _ASYM + "ed448.Ed448PrivateKey.generate": ("Ed448", A),
     _ASYM + "padding.OAEP": ("RSA-OAEP", C),
-    _ASYM + "padding.PSS": ("RSA-Firma", A),
+    _ASYM + "padding.PSS": ("RSA-Signature", A),
     _ASYM + "mlkem.MLKEM768PrivateKey.generate": ("ML-KEM-768", C),
     _ASYM + "mlkem.MLKEM1024PrivateKey.generate": ("ML-KEM-1024", C),
     _ASYM + "mldsa.MLDSA44PrivateKey.generate": ("ML-DSA-44", A),
@@ -41,9 +41,9 @@ CALLS: dict[str, tuple[str, Usage]] = {
     "Crypto.PublicKey.ElGamal.generate": ("ElGamal", C),
     "Crypto.Cipher.PKCS1_OAEP.new": ("RSA-OAEP", C),
     "Crypto.Cipher.PKCS1_v1_5.new": ("RSA-PKCS1v15", C),
-    "Crypto.Signature.pkcs1_15.new": ("RSA-Firma", A),
-    "Crypto.Signature.PKCS1_v1_5.new": ("RSA-Firma", A),
-    "Crypto.Signature.pss.new": ("RSA-Firma", A),
+    "Crypto.Signature.pkcs1_15.new": ("RSA-Signature", A),
+    "Crypto.Signature.PKCS1_v1_5.new": ("RSA-Signature", A),
+    "Crypto.Signature.pss.new": ("RSA-Signature", A),
     "Crypto.Signature.DSS.new": ("ECDSA", A),
     "Crypto.Signature.eddsa.new": ("Ed25519", A),
     "Crypto.Cipher.DES.new": ("DES", C),
@@ -51,27 +51,27 @@ CALLS: dict[str, tuple[str, Usage]] = {
     "Crypto.Cipher.ARC2.new": ("RC2", C),
     "Crypto.Cipher.ARC4.new": ("RC4", C),
     "Crypto.Cipher.Blowfish.new": ("Blowfish", C),
-    "Crypto.Hash.MD5.new": ("MD5", "integridad"),
-    "Crypto.Hash.SHA1.new": ("SHA-1", "integridad"),
+    "Crypto.Hash.MD5.new": ("MD5", "integrity"),
+    "Crypto.Hash.SHA1.new": ("SHA-1", "integrity"),
     "rsa.newkeys": ("RSA", U),
     "rsa.encrypt": ("RSA-PKCS1v15", C),
     "rsa.decrypt": ("RSA-PKCS1v15", C),
-    "rsa.sign": ("RSA-Firma", A),
-    "rsa.verify": ("RSA-Firma", A),
+    "rsa.sign": ("RSA-Signature", A),
+    "rsa.verify": ("RSA-Signature", A),
     "ecdsa.SigningKey.generate": ("ECDSA", A),
     "nacl.public.PrivateKey.generate": ("X25519", C),
     "nacl.public.Box": ("X25519", C),
     "nacl.public.SealedBox": ("X25519", C),
     "nacl.signing.SigningKey.generate": ("Ed25519", A),
-    "paramiko.RSAKey.generate": ("RSA-Firma", A),
+    "paramiko.RSAKey.generate": ("RSA-Signature", A),
     "paramiko.ECDSAKey.generate": ("ECDSA", A),
-    "hashlib.md5": ("MD5", "integridad"),
-    "hashlib.sha1": ("SHA-1", "integridad"),
-    "hashlib.sha256": ("SHA-256", "integridad"),
-    "hashlib.sha384": ("SHA-384", "integridad"),
-    "hashlib.sha512": ("SHA-512", "integridad"),
-    "cryptography.hazmat.primitives.hashes.MD5": ("MD5", "integridad"),
-    "cryptography.hazmat.primitives.hashes.SHA1": ("SHA-1", "integridad"),
+    "hashlib.md5": ("MD5", "integrity"),
+    "hashlib.sha1": ("SHA-1", "integrity"),
+    "hashlib.sha256": ("SHA-256", "integrity"),
+    "hashlib.sha384": ("SHA-384", "integrity"),
+    "hashlib.sha512": ("SHA-512", "integrity"),
+    "cryptography.hazmat.primitives.hashes.MD5": ("MD5", "integrity"),
+    "cryptography.hazmat.primitives.hashes.SHA1": ("SHA-1", "integrity"),
     "cryptography.hazmat.primitives.ciphers.algorithms.AES": ("AES", C),
     "cryptography.hazmat.primitives.ciphers.algorithms.AES128": ("AES-128", C),
     "cryptography.hazmat.primitives.ciphers.algorithms.AES256": ("AES-256", C),
@@ -115,14 +115,14 @@ class _Visitor(ast.NodeVisitor):
         self.modules: set[str] = set()
         self.scopes: list[dict[str, list[ast.expr]]] = [{}]
         self.functions: list[str] = []
-        self.safe_loaders: set[str] = set()  # clases del archivo que heredan de un cargador YAML seguro
+        self.safe_loaders: set[str] = set()  # classes in the file that inherit from a safe YAML loader
 
-    # --- utilidades ---
+    # --- helpers ---
     def add(self, rule: str, node: ast.AST, **kw) -> None:
         self.found.append(make(rule, self.sf, node.lineno, **kw))
 
     def name(self, node: ast.AST) -> str:
-        """Nombre completo de una expresión `a.b.c`, resolviendo los imports del módulo."""
+        """Full name of an `a.b.c` expression, resolving the module's imports."""
         parts: list[str] = []
         while isinstance(node, ast.Attribute):
             parts.append(node.attr)
@@ -134,7 +134,7 @@ class _Visitor(ast.NodeVisitor):
         return "Crypto." + full.removeprefix("Cryptodome.") if full.startswith("Cryptodome.") else full
 
     def values(self, node: ast.expr) -> list[ast.expr]:
-        """Un nombre local se sustituye por lo que se le asignó en la misma función o módulo."""
+        """A local name is replaced with what was assigned to it in the same function or module."""
         if isinstance(node, ast.Name):
             for scope in reversed(self.scopes):
                 if node.id in scope:
@@ -142,11 +142,11 @@ class _Visitor(ast.NodeVisitor):
         return [node]
 
     def dynamic(self, node: ast.expr) -> str | None:
-        """Texto literal inicial de una cadena construida en ejecución, o None si es constante o no es cadena."""
+        """Initial literal text of a string built at runtime, or None if it is constant or not a string."""
         for value in self.values(node):
             if isinstance(value, ast.JoinedStr):
                 variables = [v.value for v in value.values if isinstance(v, ast.FormattedValue)]
-                # Interpolar constantes del módulo (NOMBRES_ASI) no introduce datos externos.
+                # Interpolating module constants (NAMES_LIKE_THIS) does not introduce external data.
                 if any(not (isinstance(v, ast.Name) and v.id.isupper()) for v in variables):
                     return "".join(v.value if isinstance(v, ast.Constant) else "?" for v in value.values)
             elif isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Add, ast.Mod)):
@@ -158,7 +158,7 @@ class _Visitor(ast.NodeVisitor):
                 return value.func.value.value
         return None
 
-    # --- estructura ---
+    # --- structure ---
     def visit_Import(self, node: ast.Import) -> None:
         for a in node.names:
             self.modules.add(a.name.split(".")[0])
@@ -209,7 +209,7 @@ class _Visitor(ast.NodeVisitor):
         elif attr == "DEBUG" and _is_true(value) and "settings" in self.sf.path:
             self.add("CFG-DEBUG", node)
 
-    # --- llamadas y referencias ---
+    # --- calls and references ---
     def visit_Attribute(self, node: ast.Attribute) -> None:
         full = self.name(node)
         if full.startswith("ssl.PROTOCOL_"):
@@ -239,7 +239,7 @@ class _Visitor(ast.NodeVisitor):
         if full == "hashlib.new" and node.args:
             algo = canonical((_strings(node.args[0]) or [""])[0])
             if algo and not _is_false(_kw(node, "usedforsecurity")):
-                self.found.append(crypto_finding(self.sf, node.lineno, algo, "integridad"))
+                self.found.append(crypto_finding(self.sf, node.lineno, algo, "integrity"))
             return
         if attr in {"encode", "decode"} and self.modules & {"jwt", "jose", "authlib"}:
             self._jwt_call(node)
@@ -266,7 +266,7 @@ class _Visitor(ast.NodeVisitor):
         candidates = [_kw(node, "algorithm"), _kw(node, "algorithms"), *node.args[2:]]
         names = {s for c in candidates if c is not None for v in self.values(c) for s in _strings(v)}
         if any(re.fullmatch(r"(RS|PS)\d{3}", n) for n in names):
-            self.found.append(crypto_finding(self.sf, node.lineno, "RSA-Firma", A))
+            self.found.append(crypto_finding(self.sf, node.lineno, "RSA-Signature", A))
         if any(re.fullmatch(r"ES\d{3}K?", n) for n in names):
             self.found.append(crypto_finding(self.sf, node.lineno, "ECDSA", A))
         if "EdDSA" in names:
@@ -297,7 +297,7 @@ class _Visitor(ast.NodeVisitor):
         elif full in {"eval", "exec"} and first is not None and not self._constant(first):
             self.add("INJ-EVAL", node)
         elif full in _PICKLE:
-            # pickle.loads(pickle.dumps(x)) es una copia local: no hay datos externos.
+            # pickle.loads(pickle.dumps(x)) is a local copy: there is no external data.
             if not (isinstance(first, ast.Call) and self.name(first.func).endswith(".dumps")):
                 self.add("INJ-DESER", node)
         elif full in {"yaml.load", "yaml.load_all"}:
@@ -332,7 +332,7 @@ def scan_python(sf: SourceFile) -> Iterator[CodeFinding]:
     except (SyntaxError, ValueError, RecursionError):
         return
     visitor = _Visitor(sf)
-    # Los imports primero: pueden estar dentro de funciones o después del uso.
+    # Imports first: they may be inside functions or after the use.
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             visitor.visit_Import(node)

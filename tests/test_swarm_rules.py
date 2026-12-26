@@ -4,7 +4,7 @@ from centinelagents.swarm.inventory import collect, is_test_path, language_of
 from centinelagents.swarm.models import SourceFile
 from centinelagents.swarm.rules import redact, scan_file
 
-FAKE_TOKEN = "ghp_" + "a1B2c3D4e5F6" * 3  # se arma en ejecución para no parecer una credencial real
+FAKE_TOKEN = "ghp_" + "a1B2c3D4e5F6" * 3  # built at runtime so it does not look like a real credential
 
 
 def rules(path, text):
@@ -12,7 +12,7 @@ def rules(path, text):
 
 
 @pytest.mark.parametrize("path, code, expected", [
-    # Python: alias e imports
+    # Python: aliases and imports
     ("a.py", "from cryptography.hazmat.primitives.asymmetric import rsa as r\nk = r.generate_private_key(65537, 2048)", "PQC-KEY"),
     ("a.py", "from cryptography.hazmat.primitives.asymmetric import ec\ns = k.exchange(ec.ECDH(), pub)", "PQC-KEX"),
     ("a.py", "import jwt\njwt.encode(p, k, algorithm='RS256')", "PQC-SIG"),
@@ -27,7 +27,7 @@ def rules(path, text):
     ("a.py", "import subprocess as sp\ndef f(x):\n    sp.run('ls ' + x, shell=True)", "INJ-CMD"),
     ("a.py", "import yaml\nyaml.load(f)", "INJ-YAML"),
     ("a.py", "import pickle\npickle.loads(d)", "INJ-DESER"),
-    # Otros lenguajes
+    # Other languages
     ("a.js", "crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })", "PQC-KEY"),
     ("a.ts", "const e = crypto.createECDH('secp256k1')", "PQC-KEX"),
     ("a.js", "db.query(`SELECT * FROM u WHERE id = ${id}`)", "INJ-SQL"),
@@ -109,8 +109,8 @@ def test_inventory_skips_links_vendored_and_binary(tmp_path):
     (repo / "node_modules" / "x" / "i.js").write_text("eval(a)")
     (repo / "ok.py").write_text("x = 1\r\n", newline="")
     (repo / "bin.py").write_bytes(b"\xff\xfe\x00")
-    (tmp_path / "fuera.py").write_text("secreto = 1")
-    (repo / "link.py").symlink_to(tmp_path / "fuera.py")
+    (tmp_path / "outside.py").write_text("secret = 1")
+    (repo / "link.py").symlink_to(tmp_path / "outside.py")
     files, skipped = collect(repo)
     assert [f.path for f in files] == ["ok.py"] and files[0].text == "x = 1\r\n"
     assert "bin.py" in {s.where for s in skipped}
