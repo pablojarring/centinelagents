@@ -1,7 +1,7 @@
-"""Enriquecimiento de hallazgos con inteligencia de amenazas pública.
+"""Enrichment of findings with public threat intelligence.
 
-- CISA KEV: catálogo de vulnerabilidades explotadas activamente.
-- FIRST EPSS: probabilidad de que una vulnerabilidad sea explotada en los próximos 30 días.
+- CISA KEV: catalog of actively exploited vulnerabilities.
+- FIRST EPSS: probability that a vulnerability will be exploited in the next 30 days.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ KEV_TTL_SECONDS = 24 * 3600
 
 
 def fetch_kev(client: httpx.Client | None = None, cache_dir: Path = CACHE_DIR) -> dict[str, dict]:
-    """Descarga el catálogo KEV (con caché de 24 h) y lo indexa por CVE."""
+    """Downloads the KEV catalog (with a 24 h cache) and indexes it by CVE."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache = cache_dir / "kev.json"
     if cache.exists() and time.time() - cache.stat().st_mtime < KEV_TTL_SECONDS:
@@ -36,7 +36,7 @@ def fetch_kev(client: httpx.Client | None = None, cache_dir: Path = CACHE_DIR) -
 
 
 def fetch_epss(cves: list[str], client: httpx.Client | None = None, batch: int = 100) -> dict[str, dict]:
-    """Consulta EPSS por lotes y devuelve {cve: {"epss": float, "percentile": float}}."""
+    """Queries EPSS in batches and returns {cve: {"epss": float, "percentile": float}}."""
     client = client or httpx.Client(timeout=30)
     out: dict[str, dict] = {}
     unique = sorted({c for c in cves if c.startswith("CVE-")})
@@ -63,18 +63,18 @@ def apply_enrichment(findings: list[Finding], kev: dict[str, dict], epss: dict[s
 
 
 def enrich(findings: list[Finding], offline: bool = False) -> tuple[list[Finding], list[str]]:
-    """Enriquece los hallazgos. Devuelve también advertencias si alguna fuente no respondió."""
+    """Enriches the findings. Also returns warnings if any source did not respond."""
     warnings: list[str] = []
     if offline:
-        return findings, ["Modo offline: sin datos de KEV ni EPSS."]
+        return findings, ["Offline mode: no KEV or EPSS data."]
     kev: dict[str, dict] = {}
     epss: dict[str, dict] = {}
     try:
         kev = fetch_kev()
-    except Exception as exc:  # la red puede fallar; el análisis sigue con menos contexto
-        warnings.append(f"No se pudo obtener CISA KEV: {exc}")
+    except Exception as exc:  # the network can fail; the analysis continues with less context
+        warnings.append(f"Could not fetch CISA KEV: {exc}")
     try:
         epss = fetch_epss([f.cve for f in findings])
     except Exception as exc:
-        warnings.append(f"No se pudo obtener EPSS: {exc}")
+        warnings.append(f"Could not fetch EPSS: {exc}")
     return apply_enrichment(findings, kev, epss), warnings

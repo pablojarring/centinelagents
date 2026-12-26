@@ -1,12 +1,15 @@
-"""Proveedor de LLM configurable por variable de entorno.
+"""LLM provider configurable through an environment variable.
 
-CENTINEL_MODEL usa el formato "proveedor:modelo", por ejemplo "anthropic:claude-sonnet-5-5".
-Si no está definida, los agentes trabajan en modo determinista.
+CENTINEL_MODEL uses the "provider:model" format, for example "anthropic:claude-sonnet-5-5".
+If it is not set, the agents work in deterministic mode.
 """
 
 from __future__ import annotations
 
 import os
+
+# Includes the reasoning tokens of models that think before answering.
+MAX_TOKENS = 16000
 
 
 def get_llm():
@@ -15,4 +18,18 @@ def get_llm():
         return None
     from langchain.chat_models import init_chat_model
 
-    return init_chat_model(model, temperature=0)
+    # No `temperature`: current Anthropic models reject values other than the default.
+    return init_chat_model(model, max_tokens=MAX_TOKENS)
+
+
+def structured(llm, schema):
+    """Structured output through JSON schema: forced tool calling fails on recent models."""
+    return llm.with_structured_output(schema, method="json_schema")
+
+
+def text_of(message) -> str:
+    """Text of a response, without the reasoning blocks."""
+    content = message.content
+    if isinstance(content, str):
+        return content.strip()
+    return "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text").strip()
