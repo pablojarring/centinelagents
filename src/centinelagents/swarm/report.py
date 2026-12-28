@@ -7,9 +7,13 @@ from datetime import datetime, timezone
 
 from ..models import Finding
 from ..report import _md_escape, count
+from . import network
 from .catalog import ALGORITHMS, DEPRECATED_AFTER, DISALLOWED_AFTER
+from .controls import BY_ID, ControlResult
 from .models import CodeFinding, Edit, Rejected
+from .planner import Profile, TeamPlan
 from .quantum import Mosca, Wave, readiness
+from .systems import Snapshot
 
 _STATUS = {"shor": "Vulnerable to a quantum computer", "weak": "Weak today", "resistant": "Resistant"}
 
@@ -33,11 +37,11 @@ def _more(total: int, shown: int) -> list[str]:
 def default_summary(findings: list[CodeFinding], assets: list[CodeFinding], cves: list[Finding], mosca: Mosca) -> str:
     live = [f for f in findings if not f.in_test]
     if not live and not cves:
-        return "The rules found no problems in the analyzed code."
+        return "The rules found no problems in what was analyzed."
     p1 = [f for f in live if f.priority == "P1"]
     hndl = [f for f in live if f.hndl]
     good, total = readiness(assets)
-    text = f"The audit found {count(len(live), 'problem')} in the code. Needing immediate attention (P1): {len(p1)}."
+    text = f"The audit found {count(len(live), 'problem')}. Needing immediate attention (P1): {len(p1)}."
     if hndl:
         text += (f" In {count(len(hndl), 'place')}, data is encrypted or keys are agreed with cryptography that a quantum computer "
                  "will be able to break, so information captured today could be read in the future.")
@@ -50,10 +54,71 @@ def default_summary(findings: list[CodeFinding], assets: list[CodeFinding], cves
     return text
 
 
+_MARK = {"fails": "❌ Fails", "holds": "✅ Holds, with proof", "no failures found": "➖ No failures found", "not assessed": "❔ Not assessed"}
+
+
+def _team(team: TeamPlan, profile: Profile, model: str | None, calls: int) -> list[str]:
+    langs = ", ".join(f"{k} ({n})" for k, n in profile.languages.most_common(5)) or "none"
+    out = ["## Team built for this review", "",
+           f"Size **{team.size.name}** ({team.points} complexity points): {profile.lines:,} lines, {count(len(profile.components), 'component')}, languages {langs}, "
+           f"{count(profile.signals['web'], 'file')} with entry points, {count(profile.systems, 'live system')}, {count(profile.workloads, 'container or service', 'containers or services')}.", "",
+           "| Agent | How many | Why |", "|---|---|---|"]
+    out += [f"| {r.name} | {r.count} | {_md_escape(r.why)} |" for r in team.roles]
+    if team.not_needed:
+        out += ["", "Not called, because there is nothing for them here: " + ", ".join(team.not_needed) + "."]
+    if model:
+        out += ["", f"Calls to the model: {calls} of {team.budget} allowed. Covering everything would take about {team.needed_calls}."]
+    elif team.needed_calls:
+        out += ["", f"With an LLM, this project would get a team of about {team.needed_calls} calls."]
+    return out + [""]
+
+
+def _controls(controls: list[ControlResult]) -> list[str]:
+    tally = Counter(c.state for c in controls)
+    out = ["## Control scorecard", "",
+           "For each control: what it guarantees, against whom and how we know. \"No failures found\" does not mean it is secure: it means that the rules did not see it fail.", "",
+           f"Fail: **{tally['fails']}** · Hold with proof: **{tally['holds']}** · No failures found: **{tally['no failures found']}** · "
+           f"Not assessed: **{tally['not assessed']}** · Not applicable: {tally['not applicable']}", "",
+           "| Control | Property | State | Evidence |", "|---|---|---|---|"]
+    order = {"fails": 0, "not assessed": 1, "no failures found": 2, "holds": 3}
+    shown = sorted((c for c in controls if c.state in order), key=lambda c: (order[c.state], c.worst or "P9"))
+    for c in shown:
+        more = f" (+{c.findings - 1})" if c.findings > 1 else ""
+        out.append(f"| {BY_ID[c.control].title} | {BY_ID[c.control].property} | {_MARK[c.state]}{f' ({c.worst})' if c.worst else ''} | {_md_escape(c.evidence)}{more} |")
+    failing = [c for c in shown if c.state == "fails"]
+    if failing:
+        out += ["", "<details><summary>What each failing control should guarantee</summary>", ""]
+        out += [f"- **{BY_ID[c.control].title}**: {BY_ID[c.control].guarantee}. Against {BY_ID[c.control].adversary}." for c in failing] + ["", "</details>"]
+    pending = [c for c in shown if c.state == "not assessed"]
+    if pending:
+        out += ["", "Questions that remain open, for a person or for a run with an LLM:", ""] + [f"- **{BY_ID[c.control].title}:** {BY_ID[c.control].question}" for c in pending]
+    return out + [""]
+
+
+def _infrastructure(topology: network.Topology, snapshots: list[Snapshot]) -> list[str]:
+    if topology.empty and not snapshots:
+        return []
+    out = ["## Infrastructure and network", ""]
+    if snapshots:
+        out += ["| System | Observed |", "|---|---|"] + [f"| {s.name} | {_md_escape('; '.join(f'{k}: {v}' for k, v in s.facts.items()))} |" for s in snapshots] + [""]
+    paths = network.attack_paths(topology)
+    if paths:
+        out += ["### Paths from outside to what matters", "",
+                "Each arrow is something the configuration allows, assuming that the previous step was compromised. A firewall outside these systems could cut the first one.", ""]
+        out += [f"{i}. {_md_escape(network.show_path(p))}" for i, p in enumerate(paths, 1)] + [""]
+    if diagram := network.mermaid(topology):
+        out += _fence(diagram, "mermaid") + [""]
+    if snapshots:
+        total = sum(len(s.log) for s in snapshots)
+        out += [f"The systems were read with {count(total, 'read-only command')}; all of them are in `access-log.json`.", ""]
+    return out
+
+
 def build_audit_report(*, target: str, findings: list[CodeFinding], assets: list[CodeFinding], cves: list[Finding],
                        plan: list[Wave], edits: list[Edit], rejected: list[Rejected], gaps: list[str], warnings: list[str],
                        summary: str, mosca: Mosca, model: str | None, n_files: int, calls: int, top: int,
-                       branch: str | None, pr_url: str | None, tests: str | None) -> str:
+                       branch: str | None, pr_url: str | None, tests: str | None, controls: list[ControlResult], team: TeamPlan,
+                       profile: Profile, topology: network.Topology, snapshots: list[Snapshot]) -> str:
     live = [f for f in findings if not f.in_test]
     tests_findings = [f for f in findings if f.in_test]
     by_priority = Counter(f.priority for f in live)
@@ -75,6 +140,7 @@ def build_audit_report(*, target: str, findings: list[CodeFinding], assets: list
     if tests_findings:
         out += [f"Not counted: {count(len(tests_findings), 'finding')} in tests, examples or documentation.", ""]
 
+    out += _controls(controls) + _infrastructure(topology, snapshots) + _team(team, profile, model, calls)
     if any(f.quantum for f in live):
         out += ["## Is there time to migrate?", "", mosca.explain(), "",
                 f"NIST (IR 8547) deprecates RSA, Diffie-Hellman and elliptic curves after {DEPRECATED_AFTER} and "
@@ -131,7 +197,10 @@ def build_audit_report(*, target: str, findings: list[CodeFinding], assets: list
             out.append(f"| {name} | {_STATUS[ALGORITHMS[name].status]} | {len(items)} | {len({f.file for f in items})} |")
         out += ["", "The details by location are in `cbom.json` (CycloneDX 1.6).", ""]
 
-    out += ["## Coverage and discards", ""]
+    out += ["## What this review did not prove", ""]
+    out.append("- It is a photograph: it does not watch what happens afterwards, nor does it attack the system to confirm that a finding is exploitable.")
+    if not snapshots:
+        out.append("- No live system was inspected: what is deployed may differ from what the repository says.")
     if not model:
         out.append("- Without an LLM only the rules apply: logic and authorization flaws are not searched for, and data is not followed across functions.")
     out += [f"- {g}" for g in gaps]

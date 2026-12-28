@@ -21,6 +21,7 @@ from importlib.resources import files as package_files
 from pathlib import Path, PurePosixPath
 
 from ..fixer import FixError, _commit, _git
+from . import infra, network
 from .models import CodeFinding, Edit, Rejected, SourceFile
 from .rules import find_secrets, scan_file
 
@@ -55,6 +56,11 @@ _LINE_FIXES: list[tuple[str, str, str, str, str]] = [
     ("INJ-PATH", r"\.extractall\(\)", '.extractall(filter="data")', "Rejects paths outside the destination.", "low"),
     ("INJ-PATH", r"\.extractall\(([^()]+)\)", r'.extractall(\1, filter="data")', "Rejects paths outside the destination.", "low"),
     ("CFG-DEBUG", r"(\bdebug\s*=\s*|\bDEBUG\s*=\s*)True", r"\1False", "Turns debugging off.", "low"),
+    ("NET-EXPOSED", r"^(\s*-\s*[\"']?)(\d+:\d+(?:/tcp)?[\"']?\s*)$", r"\g<1>127.0.0.1:\2",
+     "Publishes the port only on the machine itself. The other containers still reach it by name.", "needs_testing"),
+    ("TF-PUBLIC", r"(\bpublicly_accessible\s*=\s*)true", r"\1false", "Takes the database off the Internet; check who connects from outside.", "needs_testing"),
+    ("HST-SSH-ROOT", r"(?i)^(\s*PermitRootLogin\s+)yes\b", r"\1no", "Before applying it, check that another account can log in and use sudo.", "needs_testing"),
+    ("HST-SSH-EMPTY", r"(?i)^(\s*PermitEmptyPasswords\s+)yes\b", r"\1no", "Rejects accounts without a password.", "low"),
     ("PQC-DEP", r"(?i)^(\s*[\"']?cryptography)\s*(?:==|~=|<=?)\s*[\d.*]+", r"\1>=48",
      "First version that includes ML-KEM and ML-DSA in its packages. It is a major version jump: check its changelog.", "needs_testing"),
 ]
@@ -65,14 +71,17 @@ def rule_edits(findings: list[CodeFinding], files: dict[str, SourceFile]) -> lis
     edits: list[Edit] = []
     touched: set[tuple[str, int]] = set()
     for f in findings:
-        if f.source != "rule" or f.in_test or (f.file, f.line) in touched:
+        if f.source != "rule" or f.in_test or f.scope == "system" or (f.file, f.line) in touched:
             continue
         lines = files[f.file].text.split("\n")
+        depth = len(lines[f.line - 1]) - len(lines[f.line - 1].lstrip())
         # A call can span several lines: search the following ones until the pattern is found.
-        for offset in range(0, 8):
+        for offset in range(0, 25 if f.rule == "NET-EXPOSED" else 8):
             if f.line - 1 + offset >= len(lines):
                 break
             line = lines[f.line - 1 + offset]
+            if f.rule == "NET-EXPOSED" and offset and line.strip() and len(line) - len(line.lstrip()) <= depth:
+                break  # the next service starts here
             hit = next(((new, why, risk) for rule, rx, repl, why, risk in _LINE_FIXES if rule == f.rule
                         for new in [re.sub(rx, repl, line)] if new != line), None)
             if hit:
@@ -97,7 +106,8 @@ def _apply(text: str, edit: Edit) -> str:
 
 
 def _counts(sf: SourceFile) -> Counter:
-    return Counter(f.rule for f in scan_file(sf) if f.severity not in {"INFO", "LOW"})
+    topology, more, _ = infra.analyze([sf])
+    return Counter(f.rule for f in [*scan_file(sf), *more, *network.check(topology)] if f.severity not in {"INFO", "LOW"})
 
 
 def _check(before: SourceFile, after: SourceFile, target: CodeFinding) -> None:

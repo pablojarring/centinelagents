@@ -11,11 +11,13 @@ import re
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from .catalog import ALGORITHMS, REPLACEMENT, canonical
 from .models import CodeFinding, CryptoUse, Severity, SourceFile, Usage
 
 AGENT_CRYPTO, AGENT_SECRETS, AGENT_INJECTION, AGENT_CONFIG = "cryptography", "secrets", "injection", "configuration"
+AGENT_LOGIC, AGENT_AI, AGENT_PRIVACY, AGENT_NETWORK, AGENT_HOST = "logic", "ai", "privacy", "network", "host"
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,10 @@ META: dict[str, RuleMeta] = {
         AGENT_CRYPTO, "Certificate with a classical key in the repository", "CWE-327", "LOW", 0.95,
         "The certificate uses a public key vulnerable to Shor.",
         "Inventory it, automate its renewal and issue ML-DSA certificates when your certificate authority offers them."),
+    "CRT-EXPIRY": RuleMeta(
+        AGENT_CONFIG, "Certificate expired or about to expire", "CWE-298", "MEDIUM", 0.9,
+        "When it expires the service stops, or people learn to click through the warning, which also hides an impostor.",
+        "Renew it and automate the renewal, with an alert if it fails."),
     "PQC-DEP": RuleMeta(
         AGENT_CRYPTO, "Version that blocks the post-quantum migration", "CWE-1104", "MEDIUM", 0.9,
         "The declared version does not include the post-quantum algorithms standardized by NIST.",
@@ -157,6 +163,108 @@ META: dict[str, RuleMeta] = {
         AGENT_CONFIG, "Injection in a GitHub Actions workflow", "CWE-94", "HIGH", 0.85,
         "A title, branch or comment controlled by a third party is inserted into the script and executed.",
         "Pass the value through an environment variable (env:) and use it in quotes."),
+    # --- Misuse of sound primitives ---
+    "CRY-NONCE": RuleMeta(
+        AGENT_CRYPTO, "Fixed nonce or IV", "CWE-323", "HIGH", 0.85,
+        "AES-GCM and AES-CTR are only confidential provided the nonce never repeats under the same key. With a fixed one, "
+        "two messages share the keystream: XOR of the ciphertexts gives XOR of the plaintexts, and in GCM tags can be forged.",
+        "Generate a new nonce per message (os.urandom(12)) and send it next to the ciphertext."),
+    "CRY-UNAUTH": RuleMeta(
+        AGENT_CRYPTO, "Encryption without integrity", "CWE-353", "MEDIUM", 0.55,
+        "CBC and CTR hide the content but do not detect changes: an attacker can alter the message without knowing the key.",
+        "Use an authenticated mode (AES-GCM, ChaCha20-Poly1305), or add an HMAC over the ciphertext and verify it first."),
+    "CRY-MAC": RuleMeta(
+        AGENT_CRYPTO, "Homemade MAC: hash of the secret followed by the message", "CWE-328", "HIGH", 0.7,
+        "With MD5, SHA-1 or SHA-256, H(secret || message) can be extended: whoever has one valid tag forges the tag of a longer "
+        "message without knowing the secret.",
+        "Use HMAC (hmac.new(key, message, hashlib.sha256)) and compare with hmac.compare_digest."),
+    "CRY-TIMING": RuleMeta(
+        AGENT_CRYPTO, "Secret compared in variable time", "CWE-208", "MEDIUM", 0.6,
+        "== stops at the first different byte, so the response time reveals how much of the secret was right.",
+        "Compare with hmac.compare_digest (or crypto.timingSafeEqual in Node)."),
+    "CRY-DH-AUTH": RuleMeta(
+        AGENT_CRYPTO, "Key agreement without authenticating the other end", "CWE-322", "MEDIUM", 0.5,
+        "Diffie-Hellman protects from whoever listens, not from whoever sits in the middle: an attacker agrees one key with "
+        "each side and both believe they are talking to each other.",
+        "Sign the exchanged public keys with a known identity, or use TLS with certificate verification."),
+    "CRY-SHARED-PRIME": RuleMeta(
+        AGENT_CRYPTO, "RSA keys that share a prime factor", "CWE-331", "CRITICAL", 0.99,
+        "The greatest common divisor of the two moduli is a prime: both private keys can be computed instantly. It is the "
+        "symptom of keys generated with poor entropy.",
+        "Revoke both keys and generate new ones on a machine with a healthy entropy source."),
+    "CRY-JWT-ALG": RuleMeta(
+        AGENT_CRYPTO, "The token chooses its own signature algorithm", "CWE-347", "HIGH", 0.85,
+        "The verifier trusts the `alg` header, which is written by whoever sends the token. With alg=none, or by switching to "
+        "HMAC with the public key, anyone can sign as administrator.",
+        "Pin the algorithm on the server (algorithms=[\"EdDSA\"]) and reject any other before reading the content."),
+    "AUTH-COOKIE": RuleMeta(
+        AGENT_LOGIC, "Session cookie without Secure or HttpOnly", "CWE-1004", "MEDIUM", 0.75,
+        "Without HttpOnly any XSS steals the session; without Secure it travels in the clear over HTTP.",
+        "Set secure=True, httponly=True and samesite=\"Lax\" or \"Strict\"."),
+    "INJ-SSRF": RuleMeta(
+        AGENT_INJECTION, "The server visits a URL chosen by the client", "CWE-918", "HIGH", 0.7,
+        "Whoever sends the request can make the server reach internal services, cloud metadata or localhost.",
+        "Allow only a list of known destinations and reject private addresses after resolving the name."),
+    # --- Applications with a language model ---
+    "AI-SECRET": RuleMeta(
+        AGENT_AI, "Secret inside a model prompt", "CWE-200", "HIGH", 0.85,
+        "\"Never reveal this\" is a request, not a control: instructions and user text share one channel, so a prompt "
+        "injection can extract anything the prompt contains.",
+        "Remove the secret from the prompt. If the model needs the result, let a tool with its own authorization provide it."),
+    "AI-INJECTION": RuleMeta(
+        AGENT_AI, "Untrusted text mixed with the instructions of a prompt", "CWE-1427", "MEDIUM", 0.6,
+        "The model cannot tell instructions from data. If this text comes from a user, a web page or a retrieved document, "
+        "it can change what the model does. There is no complete fix, only containment.",
+        "Send it as a separate message, treat the output as untrusted, and limit what the model can read and do in code."),
+    "AI-AGENCY": RuleMeta(
+        AGENT_AI, "Model with tools that act on the outside world", "CWE-250", "MEDIUM", 0.55,
+        "If the model is fooled, it uses these tools with the authority of the application (confused deputy).",
+        "Enforce an allow-list per task in the dispatcher, outside the model, and require approval for irreversible actions."),
+    # --- Privacy ---
+    "PRI-LOG": RuleMeta(
+        AGENT_PRIVACY, "Personal data or credentials written to the log", "CWE-532", "MEDIUM", 0.65,
+        "Logs are copied, kept for a long time and read by more people than the database.",
+        "Log an internal identifier instead, or mask the value."),
+    "PRI-PSEUDO": RuleMeta(
+        AGENT_PRIVACY, "Hash of an identifier used as if it were anonymization", "CWE-327", "MEDIUM", 0.6,
+        "Emails, phone numbers and ID numbers can be enumerated: hashing the candidates recovers the original.",
+        "Use HMAC with a separate secret key, or a random identifier; and keep treating the result as personal data."),
+    "PRI-REID": RuleMeta(
+        AGENT_PRIVACY, "Data set whose people can be re-identified", "CWE-359", "HIGH", 0.8,
+        "Removing the name is not enough: the combination of the remaining fields is unique for many rows and can be linked "
+        "with another source that has names.",
+        "Generalize the fields until no combination is unique, check that the sensitive value varies within each group, or "
+        "publish only aggregates with differential privacy. Do not keep real data in the repository."),
+    "PRI-DATASET": RuleMeta(
+        AGENT_PRIVACY, "Data set with direct identifiers in the repository", "CWE-359", "MEDIUM", 0.6,
+        "Whoever has the code, or its history, has the personal data.",
+        "Take it out of the repository and its history; use synthetic data for development."),
+    # --- Supply chain and availability ---
+    "SUP-INDEX": RuleMeta(
+        AGENT_CONFIG, "Additional package index that allows dependency confusion", "CWE-427", "HIGH", 0.8,
+        "With --extra-index-url, pip takes the highest version from any index: whoever publishes your internal name in the public "
+        "one gets their code executed.",
+        "Use a single index that proxies the public one (--index-url), and pin versions with --require-hashes."),
+    "SUP-UNPINNED": RuleMeta(
+        AGENT_CONFIG, "Dependencies without a pinned version", "CWE-1357", "LOW", 0.7,
+        "Each installation may bring different code from what was reviewed.",
+        "Use a lockfile with hashes (uv lock, pip-compile --generate-hashes, npm ci)."),
+    "SUP-LOCK": RuleMeta(
+        AGENT_CONFIG, "Node project without a lockfile", "CWE-1357", "LOW", 0.8,
+        "Without a lockfile, each installation resolves versions again, transitive ones included.",
+        "Commit package-lock.json (or the equivalent) and install with npm ci."),
+    "SUP-IMAGE": RuleMeta(
+        AGENT_CONFIG, "Image identified by a name that can change", "CWE-1357", "LOW", 0.75,
+        "A tag is a name, not an artifact: `latest` can point to different content tomorrow.",
+        "Pin the image by digest (image@sha256:...)."),
+    "SUP-ACTION": RuleMeta(
+        AGENT_CONFIG, "Third-party action pinned by tag", "CWE-1357", "MEDIUM", 0.7,
+        "Whoever controls the tag controls code that runs with the workflow's credentials.",
+        "Pin it to a full commit hash and let a bot propose the updates."),
+    "AVL-TIMEOUT": RuleMeta(
+        AGENT_LOGIC, "Network request without a time limit", "CWE-400", "LOW", 0.7,
+        "If the other end does not answer, the thread waits forever; a few requests are enough to exhaust the service.",
+        "Set a timeout on every request."),
     "INV-CRYPTO": RuleMeta(
         AGENT_CRYPTO, "Inventoried cryptographic use", "", "INFO", 0.9, "Algorithm with no known weakness.", ""),
 }
@@ -167,12 +275,12 @@ def make(rule: str, sf: SourceFile, line: int, *, crypto: CryptoUse | None = Non
     meta = META[rule]
     if snippet is None:
         lines = sf.text.split("\n")
-        snippet = lines[line - 1].strip()[:240] if line <= len(lines) else ""
+        snippet = redact(lines[line - 1], sf.lang).strip()[:240] if line <= len(lines) else ""
     return CodeFinding(
         rule=rule, agents=[meta.agent], title=meta.title, cwe=meta.cwe, severity=severity or meta.severity,
         confidence=confidence or meta.confidence, file=sf.path, line=line, snippet=snippet, lang=sf.lang,
         explanation=(meta.explanation + (" " + note if note else "")).strip(), remediation=meta.remediation,
-        crypto=crypto, in_test=sf.in_test,
+        crypto=crypto, in_test=sf.in_test, scope="system" if sf.live else "code",
     )
 
 
@@ -390,11 +498,21 @@ PATTERN_RULES: list[tuple[str, str, str]] = [
     ("INJ-HTML", "javascript", r"\.(?:innerHTML|outerHTML)\s*\+?=\s*(?!\s*['\"`][^$\n]*['\"`]\s*;?\s*(?:$|\n))|\bdocument\.write\(\s*(?!['\"])"),
     ("CRY-RANDOM", "javascript", r"(?i)\b\w*(?:token|secret|password|nonce|otp|session_?id|api_?key)\w*\s*[:=]\s*[^;\n]*\bMath\.random\("),
     ("CRY-RANDOM", "java", r"(?i)\b\w*(?:token|secret|password|nonce|otp|salt)\w*\s*=\s*[^;\n]*\bnew\s+Random\("),
+    ("CRY-NONCE", "javascript", r"\bcreateCipheriv\([^,\n]+,[^,\n]+,\s*(?:Buffer\.alloc\(\s*\d+\s*\)|Buffer\.from\(\s*['\"][^'\"]+['\"]|['\"][^'\"]+['\"])"),
+    ("CRY-UNAUTH", "javascript", r"\bcreateCipheriv\(\s*['\"]aes-\d+-(?:cbc|ctr)['\"]"),
+    ("CRY-MAC", "javascript", r"(?i)\bcreateHash\(\s*['\"](?:md5|sha1|sha256|sha512)['\"]\s*\)\s*\.update\(\s*\w*secret\w*\s*\+"),
+    ("CRY-TIMING", "javascript", r"(?i)\b(?:\w*(?:signature|hmac|digest|apikey|api_key))\s*(?:===|!==|==|!=)\s*(?!null\b|undefined\b|true\b|false\b|['\"\d])[a-z_$][\w.$\[\]]*"),
+    ("AUTH-COOKIE", "javascript", r"(?i)\bres\.cookie\(\s*['\"][^'\"]*(?:sess|token|auth|sid)[^'\"]*['\"](?![^;]*httpOnly\s*:\s*true)"),
+    ("INJ-SSRF", "javascript", r"(?<![\w.])(?:fetch|axios(?:\.(?:get|post|request))?|got)\(\s*(?:req|request|ctx)\.(?:query|body|params)\b"),
+    ("PRI-LOG", "javascript", r"(?i)\b(?:console|logger|log)\.(?:log|info|debug|warn|error)\([^;\n]*(?<!['\"\w])(?:\w+\.)*(?:password|passwd|ssn|cedula|card_?number|cvv|access_?token|api_?key)\b(?!['\"])"),
     ("CRY-JWT-VERIFY", "javascript", r"\balgorithms?\s*:\s*\[?\s*['\"]none['\"]"),
     ("CFG-PIPE-SH", "shell docker yaml", r"\b(?:curl|wget)\b[^\n|;&]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b"),
 ]
 _CRYPTO = [(langs.split(), re.compile(p), a, u) for langs, p, a, u in CRYPTO_RULES]
 _PATTERNS = [(rule, langs.split(), re.compile(p)) for rule, langs, p in PATTERN_RULES]
+
+
+AUTHENTICATED = re.compile(r"(?i)hmac|gcm|poly1305|\bccm\b|\beax\b|\bsiv\b")
 
 
 def _line(text: str, pos: int) -> int:
@@ -417,6 +535,8 @@ def scan_patterns(sf: SourceFile) -> Iterator[CodeFinding]:
             continue
         for m in rx.finditer(text):
             start = m.start() + len(m.group(0)) - len(m.group(0).lstrip())
+            if rule == "CRY-UNAUTH" and AUTHENTICATED.search(text):
+                continue
             crypto = CryptoUse(algorithm="ECDH", usage="confidentiality") if rule in {"PQC-TLS", "PQC-SSH"} else None
             yield make(rule, sf, _line(text, start), crypto=crypto)
 
@@ -442,9 +562,13 @@ _TOKENS = re.compile(
     r"(?<![A-Za-z0-9])(?P<v>AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}"
     r"|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{20,}|sk-ant-[A-Za-z0-9_-]{30,}|sk_live_[A-Za-z0-9]{20,}"
     r"|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,})(?![A-Za-z0-9])")
-_SECRET_NAME = r"[\w.-]*(?:passw(?:or)?d|passwd|secret|api_?key|apikey|access_?token|auth_?token|private_?key|client_?secret|encryption_?key)[\w-]*"
+_SECRET_NAME = r"[\w.-]*(?:passw(?:or)?d|passwd|secret|api_?key|apikey|(?:access|auth|api|bot|refresh|bearer|deploy|admin|service|webhook|git(?:hub|lab)|npm|pypi|slack|session)_?token|private_?key|client_?secret|encryption_?key)[\w-]*"
 _ASSIGNED = re.compile(r"(?i)(?<![\w$])['\"]?(?P<n>" + _SECRET_NAME + r")['\"]?[ \t]*(?::[ \t]*\w+[ \t]*)?(?:=>|:=|[:=])[ \t]*(?P<q>['\"])(?P<v>[^'\"\n]{8,200})(?P=q)")
 _UNQUOTED = re.compile(r"(?im)^\s*(?:export\s+|-\s+)?(?P<n>" + _SECRET_NAME + r")[ \t]*[:=][ \t]*(?P<v>[^\s'\"#]{8,200})[ \t]*\r?$")
+# Only to hide: names that are often harmless ("next_page_token"), so they are not reported, but they are not sent either.
+_MAYBE_NAME = r"[\w.-]*(?:token|key|pwd|credentials?|signature|salt|seed|passphrase)"
+_MAYBE = re.compile(r"(?i)(?<![\w$])['\"]?" + _MAYBE_NAME + r"['\"]?[ \t]*(?::[ \t]*\w+[ \t]*)?(?:=>|:=|[:=])[ \t]*b?(?P<q>['\"])(?P<v>[^'\"\n]{12,400})(?P=q)")
+_MAYBE_UNQUOTED = re.compile(r"(?im)^\s*(?:export\s+|-\s+)?" + _MAYBE_NAME + r"[ \t]*[:=][ \t]*(?P<v>[^\s'\"#]{12,400})[ \t]*\r?$")
 _URL_CREDS = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@'\"]+:(?P<v>[^\s:/@'\"{}$<>]{6,})@")
 _PLACEHOLDER = re.compile(
     r"(?i)(\$\{|\{\{|<[^>]+>|%\(|\*{3,}|x{4,}|\.{3}|your|example|ejemplo|change_?me|dummy|placeholder|fake|sample|redacted"
@@ -479,9 +603,21 @@ def find_secrets(text: str, lang: str) -> list[tuple[str, int, int]]:
 
 def redact(text: str, lang: str = "conf") -> str:
     """Removes secrets before sending code to an LLM or writing it in a report. Keeps the lines."""
-    for _, start, end in reversed(find_secrets(text, lang)):
+    spans = [(s, e) for _, s, e in find_secrets(text, lang)]
+    for rx in (_MAYBE, _MAYBE_UNQUOTED) if lang in {"conf", "yaml", "shell"} else (_MAYBE,):
+        spans += [m.span("v") for m in rx.finditer(text) if re.search(r"\d", m.group("v")) and _looks_secret(m.group("v"))
+                  and not any(s < m.end("v") and m.start("v") < e for s, e in spans)]
+    for start, end in sorted(spans, reverse=True):
         text = text[:start] + "[REDACTED]" + "\n" * text.count("\n", start, end) + text[end:]
     return text
+
+
+_IN_MESSAGE = re.compile(r"(?i)((?:key|token|secret|passw(?:or)?d|pwd|authorization|bearer|credentials?)[\"']?\s*(?:[=:]\s*|\s)[\"']?(?:bearer\s+|basic\s+)?[\"']?)([^\s\"',;)}\]]{8,})")
+
+
+def redact_message(text: str) -> str:
+    """For error messages of others, where a secret may come without quotes in the middle of a sentence. Prefers to hide too much."""
+    return _IN_MESSAGE.sub(lambda m: m.group(1) + ("[REDACTED]" if re.search(r"\d", m.group(2)) else m.group(2)), redact(text))
 
 
 def scan_secrets(sf: SourceFile) -> Iterator[CodeFinding]:
@@ -559,6 +695,29 @@ def scan_dependencies(sf: SourceFile) -> Iterator[CodeFinding]:
                        note="The JDK includes ML-KEM and ML-DSA since version 24; earlier versions need Bouncy Castle.")
 
 
+def scan_supply_chain(sf: SourceFile) -> Iterator[CodeFinding]:
+    """Trust the artifact, not the name: indexes, versions, images and actions that can change under you."""
+    text = blank_comments(sf.text, sf.lang)
+    if sf.lang in {"requirements", "docker", "shell", "yaml", "conf"}:
+        for m in re.finditer(r"--extra-index-url\b|(?m:^\s*extra-index-url\s*=)", text):
+            yield make("SUP-INDEX", sf, _line(text, m.start() + len(m.group(0)) - len(m.group(0).lstrip())))
+    if sf.lang == "requirements":
+        loose = [i for i, ln in enumerate(text.split("\n"), 1)
+                 if re.match(r"\s*[A-Za-z0-9][\w.-]*(?:\[[^\]]*\])?\s*(?:$|[<>~!;])", ln)]
+        if loose:
+            yield make("SUP-UNPINNED", sf, loose[0], note=f"{len(loose)} in this file.")
+    if sf.lang == "docker":
+        stages = set(re.findall(r"(?im)^\s*FROM\s.*?\sAS\s+(\S+)", text))
+        for m in re.finditer(r"(?im)^[ \t]*FROM[ \t]+(?:--\S+[ \t]+)*(\S+)", text):
+            image = m.group(1)
+            if image not in stages and image != "scratch" and "@sha256:" not in image and "$" not in image:
+                yield make("SUP-IMAGE", sf, _line(text, m.start(1)))
+    if sf.lang == "yaml" and ".github/workflows/" in sf.path:
+        for m in re.finditer(r"(?m)^\s*(?:-\s*)?uses:\s*['\"]?([\w.-]+)/[\w./-]+@([^\s'\"#]+)", text):
+            if m.group(1) not in {"actions", "github"} and not re.fullmatch(r"[0-9a-f]{40}", m.group(2)):
+                yield make("SUP-ACTION", sf, _line(text, m.start(1)))
+
+
 def scan_certificates(sf: SourceFile) -> Iterator[CodeFinding]:
     if "-----BEGIN CERTIFICATE-----" not in sf.text:
         return
@@ -575,10 +734,46 @@ def scan_certificates(sf: SourceFile) -> Iterator[CodeFinding]:
         except Exception:  # sample or corrupt PEM: not a usable certificate
             continue
         algo = kinds.get(type(key).__name__)
+        days = (cert.not_valid_after_utc - datetime.now(timezone.utc)).days
+        if days < 30:
+            yield make("CRT-EXPIRY", sf, _line(sf.text, m.start()), snippet="X.509 certificate", severity="HIGH" if days < 0 else None,
+                       note=f"{'Expired' if days < 0 else 'Expires'} on {cert.not_valid_after_utc:%Y-%m-%d}.")
         if algo:
             use = CryptoUse(algorithm=algo, usage="authenticity", key_size=getattr(key, "key_size", None))
             yield make("PQC-CERT", sf, _line(sf.text, m.start()), crypto=use, snippet="X.509 certificate",
                        note=f"{algo} key, expires on {cert.not_valid_after_utc:%Y-%m-%d}.")
+
+
+def shared_primes(files: list[SourceFile], limit: int = 5000) -> list[CodeFinding]:
+    """Looks at all RSA moduli together: each key looks fine on its own, the flaw only exists between them."""
+    moduli: dict[int, tuple[SourceFile, int]] = {}
+    for sf in files:
+        for m in re.finditer(r'"(?:n|modulus)"\s*:\s*"?(\d{30,2500})\b', sf.text if sf.lang == "json" else ""):
+            moduli.setdefault(int(m.group(1)), (sf, _line(sf.text, m.start())))
+        for m in re.finditer(r"-----BEGIN (CERTIFICATE|PUBLIC KEY)-----[A-Za-z0-9+/=\s]+-----END \1-----", sf.text):
+            try:
+                from cryptography import x509
+                from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+                pem = m.group(0).encode()
+                key = x509.load_pem_x509_certificate(pem).public_key() if m.group(1) == "CERTIFICATE" else load_pem_public_key(pem)
+                moduli.setdefault(key.public_numbers().n, (sf, _line(sf.text, m.start())))
+            except Exception:  # not RSA, not a real PEM, or cryptography is not installed
+                continue
+    values = list(moduli)[:limit]
+    if len(values) < 2:
+        return []
+    # Batch GCD (Bernstein): product tree up, remainders down. Quasi-linear instead of comparing every pair.
+    tree = [values]
+    while len(tree[-1]) > 1:
+        level = tree[-1]
+        tree.append([math.prod(level[i: i + 2]) for i in range(0, len(level), 2)])
+    rest = tree[-1]
+    for level in reversed(tree[:-1]):
+        rest = [rest[i // 2] % (n * n) for i, n in enumerate(level)]
+    broken = [n for n, r in zip(values, rest) if 1 < math.gcd(r // n, n)]
+    return [make("CRY-SHARED-PRIME", *moduli[n], snippet="RSA modulus", crypto=CryptoUse(algorithm="RSA", key_size=n.bit_length()),
+                 note=f"Checked together with {len(values)} moduli.") for n in broken]
 
 
 # --- Entry point ---
@@ -609,6 +804,7 @@ def _resolve_usage(sf: SourceFile, found: list[CodeFinding]) -> list[CodeFinding
 
 
 def scan_file(sf: SourceFile) -> list[CodeFinding]:
+    from .privacy import scan_dataset
     from .pyrules import scan_python
 
     found = list(scan_secrets(sf))
@@ -618,7 +814,9 @@ def scan_file(sf: SourceFile) -> list[CodeFinding]:
         found += scan_patterns(sf)
     found += scan_config(sf)
     found += scan_dependencies(sf)
+    found += scan_supply_chain(sf)
     found += scan_certificates(sf)
+    found += scan_dataset(sf)
     return _resolve_usage(sf, _unique(found))
 
 

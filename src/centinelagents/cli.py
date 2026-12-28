@@ -1,4 +1,4 @@
-"""Command-line interface: `centinel scan`, `centinel audit` and `centinel pqc-kit`."""
+"""Command-line interface: `centinel scan`, `audit`, `inspect`, `plan`, `access` and `pqc-kit`."""
 
 from __future__ import annotations
 
@@ -64,56 +64,71 @@ def scan(
     raise typer.Exit(code=1 if p1 else 0)
 
 
-@app.command()
-def audit(
-    target: Path = typer.Argument(..., exists=True, file_okay=False, help="Folder of the repository to audit."),
-    out_dir: Path = typer.Option(Path("reports/audit"), "--out-dir", help="Results folder."),
-    data_years: int = typer.Option(10, "--data-years", min=0, help="Years your data must remain confidential."),
-    migration_years: int = typer.Option(3, "--migration-years", min=0, help="Years it would take to migrate the cryptography."),
-    crqc_year: int = typer.Option(2035, "--crqc-year", help="Year in which you assume a quantum computer will break RSA."),
-    top: int = typer.Option(20, "--top", min=1, help="Number of findings to detail in the report."),
-    max_llm: int = typer.Option(60, "--max-llm", min=0, help="Maximum number of LLM calls (0 disables it)."),
-    concurrency: int = typer.Option(6, "--concurrency", min=1, help="Agents in parallel."),
-    trivy_json: Optional[Path] = typer.Option(None, "--trivy-json", exists=True, help="Existing Trivy JSON report."),
-    offline: bool = typer.Option(False, "--offline", help="Do not query CISA KEV or EPSS."),
-    fix: bool = typer.Option(False, "--fix", help="Save the validated changes on a new branch."),
-    open_pr: bool = typer.Option(False, "--open-pr", help="Also push the branch and open a pull request (requires gh)."),
-    test_cmd: Optional[str] = typer.Option(None, "--test-cmd", help="Test command; if it fails, the branch is not created."),
-    fail_on: str = typer.Option("P1", "--fail-on", help="Exit with code 1 from this priority up (P1-P4, or 'never')."),
-) -> None:
-    """Audits all the code with an agent swarm: vulnerabilities, post-quantum cryptography and suggested changes."""
+# Options shared by `audit` and `inspect`
+_OUT = typer.Option(Path("reports/audit"), "--out-dir", help="Results folder.")
+_DATA = typer.Option(10, "--data-years", min=0, help="Years your data must remain confidential.")
+_MIGRATION = typer.Option(3, "--migration-years", min=0, help="Years it would take to migrate the cryptography.")
+_CRQC = typer.Option(2035, "--crqc-year", help="Year in which you assume a quantum computer will break RSA.")
+_TOP = typer.Option(20, "--top", min=1, help="Number of findings to detail in the report.")
+_MAX_LLM = typer.Option(60, "--max-llm", min=0, help="Maximum number of LLM calls (0 disables it). The team adapts to the project within this limit.")
+_CONCURRENCY = typer.Option(None, "--concurrency", min=1, help="Agents in parallel (default 10).")
+_OFFLINE = typer.Option(False, "--offline", help="Do not query CISA KEV or EPSS.")
+_SUDO = typer.Option(False, "--sudo", help="Use `sudo -n` for the few commands that need it (see `centinel access`).")
+_CONNECT = typer.Option(False, "--connect", help="Also connect to the open ports of the machines you name, to see what is reachable and its TLS.")
+_FAIL_ON = typer.Option("P1", "--fail-on", help="Exit with code 1 from this priority up (P1-P4, or 'never').")
+
+
+def _targets(names: list[str]) -> list:
+    from .swarm.access import AccessError, parse_target
+
+    try:
+        return [parse_target(n) for n in dict.fromkeys(names)]
+    except AccessError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, int, int], **options) -> None:
     from .swarm.exporters import to_cbom, to_sarif
     from .swarm.graph import audit as run_audit
     from .swarm.quantum import PRIORITY_ORDER, Mosca
 
     if fail_on not in {*PRIORITY_ORDER, "never"}:
         raise typer.BadParameter("use P1, P2, P3, P4 or 'never'", param_hint="--fail-on")
-    state = run_audit(
-        target, offline=offline, trivy_json=str(trivy_json) if trivy_json else None, top=top, max_llm=max_llm,
-        concurrency=concurrency, mosca=Mosca(data_years, migration_years, crqc_year), fix=fix, open_pr=open_pr, test_cmd=test_cmd,
-    )
+    state = run_audit(target, mosca=Mosca(*mosca), **options)
+    if target is None and not state["snapshots"]:
+        for w in state["warnings"]:
+            typer.secho(w, fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
     findings, cves = state["findings"], state.get("cves", [])
+    name = target.resolve().name if target else state["snapshots"][0].name
     outputs = {
         "report.md": state["report"],
         "findings.json": json.dumps({
             "findings": [f.model_dump() for f in findings], "dependencies": [c.model_dump() for c in cves],
+            "controls": [c.model_dump() for c in state["controls"]], "topology": state["topology"].model_dump(),
             "changes": [e.model_dump() for e in state["edits"]], "rejected": [r.model_dump() for r in state["rejected"]],
         }, ensure_ascii=False, indent=2),
         "results.sarif": json.dumps(to_sarif(findings), ensure_ascii=False, indent=2),
-        "cbom.json": json.dumps(to_cbom(state["assets"], target.resolve().name), ensure_ascii=False, indent=2),
+        "cbom.json": json.dumps(to_cbom(state["assets"], name), ensure_ascii=False, indent=2),
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     if not (out_dir / ".gitignore").exists():  # the results must not end up in a commit or in the next audit
         (out_dir / ".gitignore").write_text("*\n", encoding="utf-8")
-    (out_dir / "changes.patch").unlink(missing_ok=True)  # do not leave the one from a previous audit
+    for optional in ("changes.patch", "access-log.json"):  # do not leave the ones from a previous audit
+        (out_dir / optional).unlink(missing_ok=True)
     if state["patch"]:
         outputs["changes.patch"] = state["patch"]
-    for name, content in outputs.items():
-        (out_dir / name).write_text(content, encoding="utf-8", newline="")
+    if state["snapshots"]:
+        outputs["access-log.json"] = json.dumps([e for s in state["snapshots"] for e in s.log], ensure_ascii=False, indent=2)
+    for file, content in outputs.items():
+        (out_dir / file).write_text(content, encoding="utf-8", newline="")
 
     live = [f for f in findings if not f.in_test]
     by_priority = {p: sum(f.priority == p for f in live) for p in PRIORITY_ORDER}
-    typer.echo(f"{count(len(live), 'finding')} in {count(len(state['files']), 'file')}: " + ", ".join(f"{n} {p}" for p, n in by_priority.items()) + ".")
+    where = count(len(state["files"]), "file") + (f" and {count(len(state['snapshots']), 'system')}" if state["snapshots"] else "")
+    typer.echo(f"{count(len(live), 'finding')} in {where}: " + ", ".join(f"{n} {p}" for p, n in by_priority.items()) + ".")
+    states = [c.state for c in state["controls"]]
+    typer.echo(f"Controls: {states.count('fails')} fail, {states.count('holds')} hold with proof, {states.count('no failures found')} without failures found, {states.count('not assessed')} not assessed.")
     typer.echo(f"{sum(f.hndl for f in live)} with retroactive risk from quantum computers. {count(len(state['edits']), 'validated change')}.")
     if state["branch"]:
         typer.echo(f"Branch: {state['branch']} (tests: {state['tests']})")
@@ -126,6 +141,64 @@ def audit(
         limit = PRIORITY_ORDER[fail_on]
         if any(PRIORITY_ORDER[x.priority] <= limit for x in [*live, *cves]):
             raise typer.Exit(code=1)
+
+
+@app.command()
+def audit(
+    target: Path = typer.Argument(..., exists=True, file_okay=False, help="Folder of the repository to audit."),
+    system: list[str] = typer.Option([], "--system", help="Live system to review together with the code (see `centinel inspect`). Can be repeated."),
+    sudo: bool = _SUDO, connect: bool = _CONNECT, out_dir: Path = _OUT, data_years: int = _DATA, migration_years: int = _MIGRATION, crqc_year: int = _CRQC,
+    top: int = _TOP, max_llm: int = _MAX_LLM, concurrency: Optional[int] = _CONCURRENCY,
+    trivy_json: Optional[Path] = typer.Option(None, "--trivy-json", exists=True, help="Existing Trivy JSON report."),
+    offline: bool = _OFFLINE,
+    fix: bool = typer.Option(False, "--fix", help="Save the validated changes on a new branch."),
+    open_pr: bool = typer.Option(False, "--open-pr", help="Also push the branch and open a pull request (requires gh)."),
+    test_cmd: Optional[str] = typer.Option(None, "--test-cmd", help="Test command; if it fails, the branch is not created."),
+    fail_on: str = _FAIL_ON,
+) -> None:
+    """Audits all the code and its infrastructure with an agent swarm that adapts to the size of the project."""
+    _review(target, out_dir, fail_on, (data_years, migration_years, crqc_year), systems=_targets(system), sudo=sudo, connect=connect, offline=offline,
+            trivy_json=str(trivy_json) if trivy_json else None, top=top, max_llm=max_llm, concurrency=concurrency, fix=fix, open_pr=open_pr, test_cmd=test_cmd)
+
+
+@app.command()
+def inspect(
+    systems: list[str] = typer.Argument(..., help="local, ssh://user@host[:port][/folder], docker://container[/folder] or tls://host:port. Several are reviewed together."),
+    sudo: bool = _SUDO, connect: bool = _CONNECT, out_dir: Path = _OUT, data_years: int = _DATA, migration_years: int = _MIGRATION, crqc_year: int = _CRQC,
+    top: int = _TOP, max_llm: int = _MAX_LLM, concurrency: Optional[int] = _CONCURRENCY, offline: bool = _OFFLINE, fail_on: str = _FAIL_ON,
+) -> None:
+    """Reviews live servers and containers, and the network between them. Read-only.
+
+    Only inspect systems that are yours or that you have written permission to review.
+    """
+    _review(None, out_dir, fail_on, (data_years, migration_years, crqc_year), systems=_targets(systems), sudo=sudo, connect=connect, offline=offline,
+            top=top, max_llm=max_llm, concurrency=concurrency)
+
+
+@app.command()
+def plan(target: Path = typer.Argument(..., exists=True, file_okay=False, help="Folder of the repository.")) -> None:
+    """Shows the team that would be built for a project and how many calls it would take. Does not call any model."""
+    from .swarm.graph import preview
+
+    state = preview(target)
+    p, team = state["profile"], state["team"]
+    typer.echo(f"Size: {team.size.name} ({team.points} points). {p.lines:,} lines, {count(len(p.components), 'component')}, {count(p.workloads, 'service or container', 'services or containers')}.")
+    typer.echo(f"Waves of investigation: up to {team.size.rounds}. Skeptics per serious finding: {team.size.panel}.")
+    typer.echo(f"Calls to cover everything: about {team.needed_calls}.")
+    typer.echo("Riskiest components: " + (", ".join(f"{c.name} ({c.risk})" for c in p.components[:6]) or "none"))
+    typer.echo("Controls that apply: " + ", ".join(c.title for c in p.controls))
+
+
+@app.command()
+def access(user: str = typer.Option("centinel", "--user", help="Account that will log in to the server.")) -> None:
+    """Shows every command that can be run on a server, and the minimum sudo permissions for --sudo."""
+    from .swarm.access import PROBES, sudoers_policy
+
+    if not user.replace("-", "").replace("_", "").isalnum():
+        raise typer.BadParameter("invalid user name", param_hint="--user")
+    for p in PROBES.values():
+        typer.echo(f"# {p.why}{' (more with sudo)' if p.root else ''}\n{' '.join(p.argv)}")
+    typer.echo("\n" + sudoers_policy(user))
 
 
 @app.command("pqc-kit")

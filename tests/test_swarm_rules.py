@@ -1,8 +1,10 @@
+import json
+
 import pytest
 
 from centinelagents.swarm.inventory import collect, is_test_path, language_of
 from centinelagents.swarm.models import SourceFile
-from centinelagents.swarm.rules import redact, scan_file
+from centinelagents.swarm.rules import redact, redact_message, scan_file, shared_primes
 
 FAKE_TOKEN = "ghp_" + "a1B2c3D4e5F6" * 3  # built at runtime so it does not look like a real credential
 
@@ -58,6 +60,95 @@ def test_detects(path, code, expected):
     assert expected in rules(path, code)
 
 
+COMPOSE_ACTION = "jobs:\n  a:\n    steps:\n      - uses: "
+
+
+@pytest.mark.parametrize("path, code, expected", [
+    ("a.py", "from cryptography.hazmat.primitives.ciphers.aead import AESGCM\nn = b'0' * 12\nAESGCM(k).encrypt(n, d, None)", "CRY-NONCE"),
+    ("a.py", "from Crypto.Cipher import AES\nAES.new(k, AES.MODE_CBC, iv=b'1234567890123456')", "CRY-UNAUTH"),
+    ("a.py", "import hashlib\nt = hashlib.sha256(secret + msg).hexdigest()", "CRY-MAC"),
+    ("a.py", "def login(user, api_key):\n    return stored[user] == api_key", "CRY-TIMING"),
+    ("a.py", "def equal(a, b):\n    for x, y in zip(a, b):\n        if x != y:\n            return False\n    return True", "CRY-TIMING"),
+    ("a.py", "from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey\ns = k.exchange(peer)", "CRY-DH-AUTH"),
+    ("a.py", "def f(h, p):\n    if h.get('alg') == 'none':\n        return p\n    return None", "CRY-JWT-ALG"),
+    ("a.py", "def f(r):\n    r.set_cookie('session', v, httponly=True)", "AUTH-COOKIE"),
+    ("a.py", "import requests\ndef f(request):\n    u = request.args['u']\n    return requests.get(u, timeout=3)", "INJ-SSRF"),
+    ("a.py", "def f(name):\n    return f'<h1>Hello {name}</h1>'", "INJ-HTML"),
+    ("a.py", "import http.server\ndef f(host):\n    command = f'ping {host}'", "INJ-CMD"),
+    ("a.py", "import openai\nSYSTEM_PROMPT = f'You are a bot. The code is {API_KEY}'", "AI-SECRET"),
+    ("a.py", "import openai\ndef f(page):\n    prompt = f'Summarize: {page}'", "AI-INJECTION"),
+    ("a.py", "import openai\nTOOLS = {'send_email': send_email, 'search': search}", "AI-AGENCY"),
+    ("a.py", "def f(user):\n    logger.info('login %s', user.password)", "PRI-LOG"),
+    ("a.py", "import hashlib\nanon = hashlib.sha256(user.email.encode()).hexdigest()", "PRI-PSEUDO"),
+    ("a.py", "import requests\nrequests.get('https://x.y')", "AVL-TIMEOUT"),
+    ("a.js", "const c = crypto.createCipheriv('aes-256-gcm', key, Buffer.alloc(12))", "CRY-NONCE"),
+    ("a.js", "fetch(req.query.url)", "INJ-SSRF"),
+    ("requirements.txt", "--extra-index-url https://pypi.acme.dev\nacme==1.0", "SUP-INDEX"),
+    ("requirements.txt", "flask\nrequests>=2", "SUP-UNPINNED"),
+    ("Dockerfile", "FROM python:3.12\nUSER app", "SUP-IMAGE"),
+    (".github/workflows/a.yml", COMPOSE_ACTION + "acme/deploy@v3", "SUP-ACTION"),
+])
+def test_detects_misuse_of_good_tools(path, code, expected):
+    assert expected in rules(path, code)
+
+
+@pytest.mark.parametrize("path, code", [
+    ("a.py", "import os\nfrom cryptography.hazmat.primitives.ciphers.aead import AESGCM\nn = os.urandom(12)\nAESGCM(k).encrypt(n, d, None)"),
+    ("a.py", "import hmac, hashlib\ndef ok(sig, m):\n    return hmac.compare_digest(sig, hmac.new(secret, m, hashlib.sha256).hexdigest())"),
+    ("a.py", "def derive(key, info):\n    return sha256(key + info)"),
+    ("a.py", "class A:\n    def __eq__(self, other):\n        return self.password == other.password"),
+    ("a.py", "def f(t):\n    if t == Type.DIGEST or t == AUTH_API_KEY:\n        return 1"),
+    ("a.py", "def f(h, p):\n    if h.get('alg') == 'none':\n        raise ValueError\n    if h['alg'] == 'none':\n        return None"),
+    ("a.py", "def f(r):\n    r.set_cookie('session', v, httponly=True, secure=True)\n    r.set_cookie('theme', v)"),
+    ("a.py", "import html\ndef f(name):\n    return f'<h1>{html.escape(name)}</h1>'"),
+    ("a.py", "def f(user):\n    logger.info('password changed for %s', user.id)"),
+    ("a.py", "prompt = f'Continue? {answer}'"),
+    ("a.js", "if (signature === false) {}\nif (apiKey === undefined) {}"),
+    ("requirements.txt", "flask==3.0.1 --hash=sha256:aa\n-r base.txt"),
+    ("Dockerfile", "FROM node:22@sha256:" + "a" * 64 + " AS build\nFROM build\nUSER app"),
+    (".github/workflows/a.yml", COMPOSE_ACTION + "acme/deploy@" + "a" * 40 + "\n      - uses: actions/checkout@v4"),
+])
+def test_does_not_confuse_good_use_with_misuse(path, code):
+    assert rules(path, code) == []
+
+
+@pytest.mark.parametrize("name, reported", [("API_TOKEN", True), ("github_token", True), ("SLACK_BOT_TOKEN", True), ("db_password", True),
+                                            ("token", False), ("next_page_token", False), ("sort_key", False), ("hmac_key", False)])
+def test_what_looks_like_a_secret_is_always_hidden_but_only_reported_if_clear(name, reported):
+    for path, text in (("a.py", f'{name} = "Zx81kQpLm92TtBvv"'), (".env.sample.conf", f"{name}=Zx81kQpLm92TtBvv")):
+        assert "Zx81" not in redact(text, "python" if path == "a.py" else "conf")
+        assert ("SEC-PASSWORD" in rules(path, text)) == reported
+
+
+def test_error_messages_do_not_carry_secrets():
+    for text in ("401: Bearer Zx81kQpLm92TtBvv is not valid", "API_TOKEN=Zx81kQpLm92TtBvv", "header 'Authorization': 'Basic Zx81kQpLm92TtBvv'", "wrong api key Zx81kQpLm92TtBvv"):
+        assert "Zx81" not in redact_message(text)
+    assert redact_message("Host key verification failed.") == "Host key verification failed."
+
+
+def dataset(rows):
+    return [(f.rule, f.explanation) for f in scan_file(SourceFile(path="d.json", lang="json", text=json.dumps(rows)))]
+
+
+def test_measures_reidentification_without_showing_values():
+    unique = [{"zip": f"9{i:04}", "yob": 1950 + i, "sex": "F", "diagnosis": "asthma"} for i in range(30)]
+    [(rule, text)] = dataset(unique)
+    assert rule == "PRI-REID" and "30 of 30" in text and "90001" not in text and "asthma" not in text
+    # k-anonymous, but the whole group shares the diagnosis: belonging to it reveals it.
+    same = [{"zip": "900**", "yob": "195*", "diagnosis": "asthma"}] * 15 + [{"zip": "901**", "yob": "196*", "diagnosis": "flu"}] * 15
+    assert "k = 15" in dataset(same)[0][1]
+    varied = [{"zip": "900**", "yob": "195*", "diagnosis": d} for d in ("asthma", "flu", "none") * 10]
+    assert dataset(varied) == []
+    assert dataset([{"name": "a", "email": "b"}] * 25)[0][0] == "PRI-DATASET"
+
+
+def test_finds_rsa_keys_that_share_a_prime():
+    p, q, r, s, t = (2**127 - 1, 2**107 - 1, 2**89 - 1, 2**521 - 1, 2**607 - 1)
+    files = [SourceFile(path=f"{i}.json", lang="json", text=json.dumps({"n": n})) for i, n in enumerate([p * q, r * s, p * t])]
+    assert [f.file for f in shared_primes(files)] == ["0.json", "2.json"]
+    assert shared_primes(files[:2]) == []
+
+
 @pytest.mark.parametrize("path, code", [
     ("a.py", "# rsa.generate_private_key()\nx = 'hashlib.md5(b)'"),
     ("a.py", "import hashlib\nhashlib.md5(b'x', usedforsecurity=False)"),
@@ -75,7 +166,7 @@ def test_detects(path, code, expected):
     ("nginx.conf", "ssl_protocols TLSv1.2 TLSv1.3;\nssl_ecdh_curve X25519MLKEM768:X25519;\n# ssl_protocols TLSv1;"),
     ("sshd_config", "KexAlgorithms mlkem768x25519-sha256,curve25519-sha256"),
     ("requirements.txt", "cryptography==48.0.0\ncryptography-vectors==1.0"),
-    ("Dockerfile", "FROM python:3.12\nUSER app"),
+    ("Dockerfile", "FROM python:3.12@sha256:" + "a" * 64 + "\nUSER app"),
     (".github/workflows/a.yml", "jobs:\n  a:\n    steps:\n      - env:\n          T: ${{ github.event.issue.title }}\n        run: echo \"$T\"\n"),
     (".env.example", "API_KEY=\nOTHER_API_KEY=\nDB_PASSWORD=changeme-please1"),
     ("a.py", "password = os.environ['DB_PASSWORD']\nPASSWORD_FIELD = 'user_password'"),

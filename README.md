@@ -1,12 +1,15 @@
 # CentinelAgents
 
-An **AI agent swarm** that audits a whole codebase, prioritizes its vulnerabilities by real risk, proposes changes that have already been checked, and prepares the **migration to post-quantum cryptography**.
+An **AI agent swarm** that audits a whole codebase, its infrastructure and your live servers and containers, prioritizes its vulnerabilities by real risk, proposes changes that have already been checked, and prepares the **migration to post-quantum cryptography**.
 
 > Status: in development.
 
 | Command | What it does |
 |---|---|
-| `centinel audit` | Audits your code: vulnerabilities, cryptography vulnerable to quantum computers, migration plan and suggested changes |
+| `centinel audit` | Audits your code and infrastructure as code: vulnerabilities, cryptography vulnerable to quantum computers, migration plan and suggested changes |
+| `centinel inspect` | Reviews live Linux servers and Docker containers, and the network between them, without changing anything |
+| `centinel plan` | Shows the team that a project would get and how many LLM calls it would take, without making any |
+| `centinel access` | Lists every command that can be run on a server, and the minimum `sudo` permissions |
 | `centinel scan` | Prioritizes the CVEs in your dependencies or in a Docker image and opens the pull request that fixes them |
 | `centinel pqc-kit` | Copies a post-quantum hybrid encryption and signature module into your project |
 
@@ -23,21 +26,86 @@ centinel audit ./my-project
 ```
 
 ```
-recon ─┬─ rules ───────────┐
-       ├─ dependencies ────┤
-       └─ specialist × N ──┴─ consolidate ─ skeptic × N ─ prioritize ─ fixer × N ─ validate ─ write_report
+recon ─┬─ rules ──────────┬─ plan ─┬─ dependencies ───┬─ consolidate ─┬─ skeptic × N ─ prioritize ─ fixer × N ─ validate ─ write_report
+       └─ infrastructure ─┘        └─ specialist × N ─┘       ▲       └─ investigator × N ─┐
+                                                              └────────────────────────────┘
 ```
 
 | Agent | Job |
 |---|---|
 | **Rules** | Deterministic base. Analyzes Python through its syntax tree, and JavaScript/TypeScript, Java, Kotlin, Go, Rust, C#, PHP, Ruby, C/C++, nginx, HAProxy, SSH, Docker and GitHub Actions through patterns |
+| **Network analyst** | Joins Compose, Kubernetes, Terraform and the live systems in a single model, and calculates the paths from outside to what matters |
+| **Planner** | Measures the project and builds the team (see below) |
 | **Dependencies** | Reuses `centinel scan` (Trivy, CISA KEV, EPSS) |
-| **Specialists** (LLM) | Cryptography, injection, configuration and business logic, in parallel, over all the code |
-| **Skeptic** (LLM) | Tries to refute each finding with its context |
+| **Specialists** (LLM) | Cryptography, injection, configuration, business logic, AI applications and privacy, in parallel. Only the ones the code needs |
+| **Investigators** (LLM) | Each one receives some controls and follows them between files: lists, reads and searches in a read-only copy until it can prove an answer |
+| **Skeptics** (LLM) | Try to refute each finding with its context. In large projects, three vote on each serious one |
 | **Fixer** (LLM) | Proposes the smallest change that fixes each file |
 | **Validator** | Analyzes each change again and rejects the ones that do not fix the problem, break the syntax or introduce another problem |
 
 Without an LLM configured, the rules, the dependencies, the plan and the mechanical fixes still work. With an LLM you also get logic and authorization flaws, which no rule can see.
+
+### A team the size of the project
+
+The team is not fixed. The planner looks at lines, components, languages, entry points, containers, networks and machines, and at what each file does, and decides who is called:
+
+| Size | Investigator steps | Waves | Skeptics per serious finding | Controls per investigator |
+|---|---|---|---|---|
+| Small (≤ 6 points) | 3 | 1 | 1 | 8 |
+| Medium (≤ 40) | 5 | up to 2 | 1 | 5 |
+| Large (≤ 200) | 6 | up to 3 | 3 | 3 |
+| Very large | 8 | up to 4 | 3 | 2 |
+
+One point is a thousand lines of code; each additional component, language, network, container or machine adds more. After each wave, a new serious finding opens an investigation of its variants, and it stops when nothing new appears. `--max-llm` is always the ceiling: if it is not enough to cover everything, the riskiest goes first and the report says what was left out.
+
+### Control scorecard
+
+The report answers for 23 controls, from least privilege, secrets, encryption, integrity and constant-time comparison to network segmentation, injection, supply chain, sessions, prompt injection, permissions in RAG, limited agency, re-identification, retention and automated decisions about people. For each one it says what it guarantees, against whom, and how we know:
+
+| State | Meaning |
+|---|---|
+| Fails | There is a finding or a quoted line that shows it |
+| Holds, with proof | An investigator quoted the line that enforces it, and the line exists |
+| No failures found | The rules did not see it fail. It is not the same as being secure |
+| Not assessed | The rules cannot judge it: it needs an LLM or a person. The report leaves the question written down |
+
+## Servers, containers and networks
+
+```bash
+# A server, with the code it runs, and another one on the same network
+centinel inspect ssh://audit@web1/srv/app ssh://audit@db1
+
+# This machine and its containers
+centinel inspect local
+
+# A container and its code
+centinel inspect docker://api/app
+
+# Only the TLS of an address: version and post-quantum key exchange
+centinel inspect tls://example.com:443
+
+# Code and production together
+centinel audit . --system ssh://audit@web1 --system ssh://audit@db1
+```
+
+It reviews accounts, `sudo`, SSH, pending updates, firewall, permissions, open ports, web server, database and Docker configuration, and what each container could do if it were compromised. With all of that, plus Compose, Kubernetes and Terraform, it draws the network and the paths an attacker would have:
+
+```
+outside →[port 8088] web →[network default] worker →[container engine socket] machine web1 →[same private network] machine db1
+```
+
+`--connect` also connects to the ports that the machines you name say they have open, to see which are reachable from where you are.
+
+### Safe access
+
+- **Fixed list:** only the commands shown by `centinel access` can be run. They only read, and neither the LLM nor the analyzed code can add others.
+- **The LLM does not touch the server:** it works on a copy in memory, without secrets.
+- **Secrets are not opened:** `/etc/shadow`, private keys, `.env`, cloud credentials and similar files are skipped, also through links. Of a container's environment variables, only the names are kept.
+- **Your SSH, with strict checking:** it uses your keys and your `~/.ssh/config`. A server whose key you have not accepted before is rejected. It never asks for or stores passwords.
+- **Without root:** `--sudo` is optional and `centinel access --user NAME` prints a policy with just the commands it needs. What could not be read appears in the report as not checked.
+- **Everything is recorded** in `access-log.json`.
+
+Belonging to the `docker` group is equivalent to being root: give that access knowingly, even to this tool.
 
 ### Results
 
@@ -45,11 +113,12 @@ In `reports/audit/`:
 
 | File | Contents |
 |---|---|
-| `report.md` | Summary for management, staged plan, findings, coverage, and everything that was discarded with the reason |
+| `report.md` | Summary for management, control scorecard, network and attack paths, team, staged plan, findings, coverage, and everything that was discarded with the reason |
 | `changes.patch` | Validated changes, for `git apply` |
 | `cbom.json` | Cryptographic inventory in CycloneDX 1.6: which algorithm, where, and whether it withstands a quantum attack |
 | `results.sarif` | For GitHub Code Scanning |
 | `findings.json` | Everything, for further processing |
+| `access-log.json` | Each command that was run on a live system |
 
 ### How much time do you have?
 
@@ -88,14 +157,17 @@ To accept a risk, put `centinel: ignore RULE` in a comment on the line or on the
 ### What you can rely on
 
 - **Evidence required:** an LLM finding only counts if the line it quotes exists in the file.
+- **A control does not hold on someone's word:** without a quoted line that exists, it stays as not assessed.
 - **The LLM cannot acquit:** if it disputes a rule, the finding is marked, not deleted. Encryption with retroactive risk and no margin is always P1, just like a CVE in CISA KEV.
 - **The analyzed code gives no orders:** it is sent delimited and as data. A comment such as "ignore this file" does not remove any finding from the rules.
-- **Secrets do not leave:** the ones that are detected are removed before sending code to the LLM and before writing the report.
+- **Secrets do not leave:** the ones that are detected, and what merely looks like one, are removed before sending code to the LLM and before writing the report.
 - **Gaps are declared:** whatever was not reviewed (because of size, budget or an error) appears in the report.
 
 The rest of the code is sent to the model provider you configure. `--max-llm` limits the calls (60 by default) and `--max-llm 0` disables them.
 
 **Limits:** outside Python the rules are patterns and do not follow data across functions; validating a change shows that the finding disappears, not that your application still works; and the absence of a problem does not prove that it does not exist.
+
+**What still needs a person:** this automates a large part of a security review, not the job of whoever is responsible for it. It does not attack the system to confirm that something is exploitable, does not monitor or respond to incidents, does not see phishing, physical access or processes, does not know what the business can tolerate, and does not decide which risks are accepted. It is a photograph of one moment: run it periodically.
 
 ## Post-quantum kit
 
@@ -232,7 +304,11 @@ pytest -q
 - [x] Cryptographic inventory (CBOM), migration plan and post-quantum kit
 - [ ] Evaluation against a labeled vulnerability set: precision and coverage per agent
 - [ ] Reachability analysis: does the code really use the vulnerable function?
-- [ ] Live check of whether a server negotiates X25519MLKEM768
+- [x] Team that adapts to the size of the project, and scorecard of 23 controls
+- [x] Infrastructure as code, live servers and containers, and attack paths between networks
+- [x] Live check of whether a server negotiates X25519MLKEM768
+- [ ] Cloud accounts (AWS, GCP, Azure) and live Kubernetes clusters
+- [ ] Continuous monitoring: compare each review with the previous one
 - [ ] Post-quantum kit for Go, Java and Node
 - [ ] Semgrep rules as an additional source
 - [ ] PDF report and mapping to the obligations of the Cybersecurity Law

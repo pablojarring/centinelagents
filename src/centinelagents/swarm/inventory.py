@@ -24,6 +24,7 @@ LANG_BY_EXT = {
     ".yml": "yaml", ".yaml": "yaml",
     ".conf": "conf", ".cnf": "conf", ".cfg": "conf", ".ini": "conf", ".properties": "conf", ".env": "conf",
     ".tf": "conf", ".toml": "conf", ".json": "json", ".xml": "xml",
+    ".csv": "data", ".tsv": "data",
     ".pem": "pem", ".crt": "pem", ".cer": "pem", ".key": "pem",
 }
 SKIP_DIRS = {
@@ -40,7 +41,7 @@ def language_of(path: str) -> str | None:
     name = p.name
     if name.startswith("Dockerfile") or name.endswith(".dockerfile") or name == "Containerfile":
         return "docker"
-    if name in {"sshd_config", "ssh_config"}:
+    if name in {"sshd_config", "ssh_config", "sshd-effective"}:
         return "conf"
     if name == "go.mod":
         return "gomod"

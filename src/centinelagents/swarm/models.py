@@ -19,6 +19,7 @@ class SourceFile(BaseModel):
     lang: str
     text: str
     in_test: bool = False
+    live: bool = False  # it comes from a server or a container, not from the repository
 
 
 class CryptoUse(BaseModel):
@@ -49,6 +50,7 @@ class CodeFinding(BaseModel):
     source: Literal["rule", "llm"] = "rule"
     crypto: CryptoUse | None = None
     in_test: bool = False
+    scope: Literal["code", "system"] = "code"  # system: observed on a live server or container, there is no file to patch
 
     # Skeptic review
     verdict: Literal["confirmed", "disputed", "unreviewed"] = "unreviewed"
@@ -133,3 +135,23 @@ class LLMEdit(BaseModel):
 
 class LLMEdits(BaseModel):
     edits: list[LLMEdit]
+
+
+class LLMAction(BaseModel):
+    tool: Literal["list", "read", "search", "topology"]
+    argument: str = Field(description="list: part of a path. read: path, or path:start-end. search: literal text. topology: empty")
+
+
+class LLMAssessment(BaseModel):
+    control: str = Field(description="Identifier of the control, as it appears in the assignment")
+    verdict: Literal["holds", "fails", "unclear"]
+    file: str = Field(description="File with the proof, or an empty string if it is unclear")
+    evidence: str = Field(description="Literal copy of the line that proves it, or an empty string if it is unclear")
+    reason: str = Field(description="One sentence: what it guarantees and under what condition, how it fails, or what is missing to know")
+
+
+class LLMStep(BaseModel):
+    actions: list[LLMAction] = Field(description="What to look at next; empty if finished")
+    findings: list[LLMFinding] = Field(description="New problems proven in this step")
+    assessments: list[LLMAssessment] = Field(description="Conclusions about the assigned controls; each one only once, when known")
+    done: bool
