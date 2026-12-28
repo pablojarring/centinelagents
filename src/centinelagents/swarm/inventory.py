@@ -70,12 +70,19 @@ def _list_paths(root: Path) -> list[str]:
     return sorted(found)
 
 
-def collect(root: str | Path, max_bytes: int = MAX_BYTES) -> tuple[list[SourceFile], list[Rejected]]:
+def collect(root: str | Path, max_bytes: int = MAX_BYTES, results: str | Path | None = None) -> tuple[list[SourceFile], list[Rejected]]:
     """Reads the analyzable files. Does not follow symbolic links, which could leave the repository."""
     root = Path(root)
     files: list[SourceFile] = []
     skipped: list[Rejected] = []
+    inside = Path(results).absolute() if results else None
+    if inside and (inside == root.absolute() or not inside.is_relative_to(root.absolute())):
+        inside = None
     for rel in _list_paths(root):
+        if inside and (root / rel).absolute().is_relative_to(inside):
+            if not skipped or skipped[0].reason != "folder of the results":
+                skipped.insert(0, Rejected(what="folder", where=str(results), reason="folder of the results"))
+            continue
         lang = language_of(rel)
         name = PurePosixPath(rel).name
         if lang is None or name in SKIP_NAMES:

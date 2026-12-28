@@ -1,0 +1,12 @@
+{
+  "name": "centinelagents",
+  "description": "Security audits that your own coding agent carries out, with every answer checked",
+  "owner": { "name": "Pablo Jarrín" },
+  "plugins": [
+    {
+      "name": "centinel",
+      "source": "./plugin",
+      "description": "Audits code and infrastructure for vulnerabilities and post-quantum readiness, without an API key"
+    }
+  ]
+}

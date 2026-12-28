@@ -26,7 +26,8 @@ from typing_extensions import TypedDict
 
 from ..enrich import enrich
 from ..fixer import FixError, open_pull_request
-from ..llm import get_llm, text_of
+from ..host import HostLLM
+from ..llm import answering_with, get_llm, text_of
 from ..models import Finding
 from ..remediation import remediate_all
 from ..report import count
@@ -54,6 +55,7 @@ class AuditState(TypedDict, total=False):
     systems: list[Target]
     sudo: bool
     connect: bool
+    results: str | None
     offline: bool
     trivy_json: str | None
     top: int
@@ -115,7 +117,7 @@ def _snapshot(target: Target, sudo: bool, connect: bool) -> systems.Snapshot | s
 
 def recon(state: AuditState) -> AuditState:
     """Reads everything once: the repository, and each system through the safe access layer."""
-    files, skipped = collect(state["target"]) if state.get("target") else ([], [])
+    files, skipped = collect(state["target"], results=state.get("results")) if state.get("target") else ([], [])
     targets = state.get("systems") or []
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(targets)))) as pool:
         results = list(pool.map(lambda t: _snapshot(t, state.get("sudo", False), state.get("connect", False)), targets))
@@ -234,6 +236,12 @@ def _silenced(f: CodeFinding, sf: SourceFile) -> bool:
     return any(m.group(1) == f.rule for ln in lines[max(0, f.line - 2): f.line] for m in _SILENCE.finditer(ln))
 
 
+def _builds(first: CodeFinding, second: CodeFinding) -> bool:
+    """One points to where a value is built and the other, a little further down, to where it is used: it is the same problem."""
+    name = re.match(r"\s*(?:(?:const|let|var|final|String)\s+)?([A-Za-z_]\w*)\s*:?=(?!=)", first.snippet)
+    return bool(name) and 0 < second.line - first.line <= 15 and bool(re.search(rf"\b{name.group(1)}\b", second.snippet))
+
+
 def merge(raw: list[CodeFinding]) -> list[CodeFinding]:
     """Merges what several agents saw in the same place. Rules take precedence over the LLM."""
     merged: list[CodeFinding] = []
@@ -241,7 +249,7 @@ def merge(raw: list[CodeFinding]) -> list[CodeFinding]:
     for f in sorted(raw, key=lambda f: (f.source != "rule", f.file, f.line, f.rule)):
         twin = None
         if f.source == "llm":
-            twin = next((o for o in by_file.get(f.file, []) if abs(o.line - f.line) <= 2 and (o.rule == f.rule or (o.cwe and o.cwe == f.cwe))), None)
+            twin = next((o for o in by_file.get(f.file, []) if (o.rule == f.rule or (o.cwe and o.cwe == f.cwe)) and (abs(o.line - f.line) <= 2 or _builds(f, o))), None)
         if twin:
             twin.agents = sorted({*twin.agents, *f.agents})
             twin.confidence = min(0.98, twin.confidence + 0.1)
@@ -451,7 +459,7 @@ def report_node(state: AuditState) -> AuditState:
     summary = default_summary(findings, assets, cves, mosca)
     calls, warnings = state.get("calls", 0), list(state.get("warnings", []))
     extra: AuditState = {}
-    if findings and _remaining(state) > 0:
+    if findings and _remaining(state) > 0 and getattr(get_llm(), "summarizes", True):
         live = [f for f in findings if not f.in_test]
         good, total = readiness(assets)
         data = {"priorities": {p: sum(f.priority == p for f in live) for p in ("P1", "P2", "P3", "P4")},
@@ -465,7 +473,7 @@ def report_node(state: AuditState) -> AuditState:
             summary = text_of(get_llm().invoke([("system", SUMMARY_PROMPT), ("human", json.dumps(data, ensure_ascii=False))])) or summary
         except Exception as exc:
             warnings.append(f"The summary is the deterministic one: the LLM failed ({_failure(exc)}).")
-    model = (os.getenv("CENTINEL_MODEL") or "LLM") if calls else None
+    model = ("the agent that ran it" if isinstance(get_llm(), HostLLM) else os.getenv("CENTINEL_MODEL") or "LLM") if calls else None
     report = build_audit_report(
         target=state.get("target") or ", ".join(t.name for t in state["systems"]), findings=findings, assets=assets, cves=cves, plan=state["plan"], edits=state["edits"],
         rejected=state.get("rejected", []), gaps=state.get("gaps", []), warnings=warnings, summary=summary, mosca=mosca,
@@ -515,12 +523,20 @@ def _initial(target: str | Path | None, **options) -> AuditState:
 
 def audit(target: str | Path | None, *, systems: list[Target] | None = None, sudo: bool = False, connect: bool = False, offline: bool = False,
           trivy_json: str | None = None, top: int = 20, max_llm: int = 60, concurrency: int | None = None, mosca: Mosca | None = None,
-          fix: bool = False, open_pr: bool = False, test_cmd: str | None = None) -> AuditState:
-    """Audits a repository, live systems, or both together."""
+          fix: bool = False, open_pr: bool = False, test_cmd: str | None = None, results: str | Path | None = None, host: HostLLM | None = None) -> AuditState | None:
+    """Audits a repository, live systems, or both together. With `host`, returns None if there are questions left to answer."""
     state = _initial(target, systems=systems or [], sudo=sudo, connect=connect, offline=offline, trivy_json=trivy_json, top=top, max_llm=max_llm,
-                     mosca=mosca or Mosca(), fix=fix, open_pr=open_pr, test_cmd=test_cmd)
+                     mosca=mosca or Mosca(), fix=fix, open_pr=open_pr, test_cmd=test_cmd, results=str(results) if results else None)
     # The number of agents at once is limited by whoever launches it; otherwise by the largest team, because the size is not known yet.
-    return build_swarm().invoke(state, {"max_concurrency": concurrency or 10, "recursion_limit": 60})
+    swarm, config = build_swarm(), {"max_concurrency": concurrency or 10, "recursion_limit": 60}
+    if host is None:
+        return swarm.invoke(state, config)
+    with answering_with(host):
+        # It stops at the first step with questions: the following ones depend on the answers.
+        for current in swarm.stream(state, config, stream_mode="values"):
+            if host.pending:
+                return None
+    return current
 
 
 def preview(target: str | Path) -> AuditState:

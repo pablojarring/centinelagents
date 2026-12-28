@@ -13,6 +13,35 @@ An **AI agent swarm** that audits a whole codebase, its infrastructure and your 
 | `centinel scan` | Prioritizes the CVEs in your dependencies or in a Docker image and opens the pull request that fixes them |
 | `centinel pqc-kit` | Copies a post-quantum hybrid encryption and signature module into your project |
 
+## With Claude Code or Codex, without an API key
+
+Your own coding agent can do the reasoning with the subscription you already use. Install the command and the plugin:
+
+```bash
+uv tool install git+https://github.com/pablojarring/centinelagents
+```
+
+| Agent | Install the plugin | Use it |
+|---|---|---|
+| Claude Code | `/plugin install centinel --marketplace pablojarring/centinelagents` | `/centinel:security-audit`, or ask for a security audit |
+| Codex | `codex plugin marketplace add pablojarring/centinelagents`<br>`codex plugin add centinel@centinelagents` | Ask for a security audit, or name the skill `security-audit` |
+| Any other that reads files and runs commands | Not needed | Ask it to run `centinel audit . --agent` and follow what it prints |
+
+How it works: `centinel audit --agent` runs the rules, leaves the questions in files with the secrets removed, and stops. The agent writes its answers and runs the command again with `--continue`, until the report is ready. Centinel never sees or stores your session: it does not call the agent, the agent calls Centinel.
+
+- **The answers are checked** like those of any model: a quoted line that does not exist is discarded, and a change that does not fix the problem is rejected.
+- **It uses part of your plan.** `centinel plan .` says how many tasks it would take, and `--max-llm` limits them (60 by default).
+- **Your agent has more permissions than an API model:** it can run commands, and it is going to read code that may contain instructions aimed at it. The tasks mark that code as data, but nothing guarantees that it will not be fooled. With code you do not trust, keep the approval of commands on or work in a container.
+- An agent that reviews its own findings is less strict than a different one. The skill asks it to use a separate subagent for that when it can.
+
+Three ways to use the same audit:
+
+| Mode | Needs | For |
+|---|---|---|
+| `--agent` | Claude Code, Codex or a similar agent | Working on your computer |
+| `CENTINEL_MODEL` | An API key | CI and unattended runs |
+| Neither | Nothing | Rules, dependencies, network and mechanical fixes |
+
 ## Problem
 
 Vulnerability scanners return hundreds of findings, and almost all of them show up as "critical". Security teams lose time deciding what to fix first, and many vulnerabilities that are being exploited in the real world stay in the queue. In Ecuador, the Organic Law for the Strengthening of Cybersecurity (in force since May 2026) adds the obligation to manage risks and mitigate vulnerabilities in a documented way.
@@ -307,6 +336,7 @@ pytest -q
 - [x] Team that adapts to the size of the project, and scorecard of 23 controls
 - [x] Infrastructure as code, live servers and containers, and attack paths between networks
 - [x] Live check of whether a server negotiates X25519MLKEM768
+- [x] Plugin for Claude Code and Codex that works without an API key
 - [ ] Cloud accounts (AWS, GCP, Azure) and live Kubernetes clusters
 - [ ] Continuous monitoring: compare each review with the previous one
 - [ ] Post-quantum kit for Go, Java and Node

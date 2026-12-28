@@ -1,0 +1,8 @@
+{
+  "name": "centinel",
+  "version": "0.3.0",
+  "description": "Audits code and infrastructure for vulnerabilities and post-quantum readiness, without an API key",
+  "author": { "name": "Pablo Jarrín" },
+  "repository": "https://github.com/pablojarring/centinelagents",
+  "license": "MIT"
+}

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -87,14 +89,40 @@ def _targets(names: list[str]) -> list:
         raise typer.BadParameter(str(exc)) from exc
 
 
-def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, int, int], **options) -> None:
+def _prepare(out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if not (out_dir / ".gitignore").exists():  # the results must not end up in a commit or in the next audit
+        (out_dir / ".gitignore").write_text("*\n", encoding="utf-8")
+
+
+def _questions(host) -> None:
+    """There is work for the agent that ran the command: it says what and how to continue. Exit code 3."""
+    typer.echo(f"NOT FINISHED: {count(len(host.pending), 'task')} to answer. Read each file and write its answer where it says:")
+    for name, problem in sorted(host.pending.items()):
+        typer.echo(f"- {host.tasks / name}" + (f" (the previous answer was not valid: {problem})" if problem else ""))
+    again = sys.argv[1:] + ([] if "--continue" in sys.argv else ["--continue"])
+    typer.echo(f"Then run: centinel {shlex.join(again)}")
+    raise typer.Exit(code=3)
+
+
+def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, int, int], agent: bool = False, resume: bool = False, **options) -> None:
+    from .host import HostError, HostLLM
     from .swarm.exporters import to_cbom, to_sarif
     from .swarm.graph import audit as run_audit
     from .swarm.quantum import PRIORITY_ORDER, Mosca
 
     if fail_on not in {*PRIORITY_ORDER, "never"}:
         raise typer.BadParameter("use P1, P2, P3, P4 or 'never'", param_hint="--fail-on")
-    state = run_audit(target, mosca=Mosca(*mosca), **options)
+    host = None
+    if agent:
+        _prepare(out_dir)
+        try:
+            host = HostLLM(out_dir / "agent", resume=resume)
+        except HostError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--out-dir") from exc
+    state = run_audit(target, mosca=Mosca(*mosca), results=out_dir, host=host, **options)
+    if state is None:
+        _questions(host)
     if target is None and not state["snapshots"]:
         for w in state["warnings"]:
             typer.secho(w, fg=typer.colors.RED, err=True)
@@ -111,9 +139,7 @@ def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, 
         "results.sarif": json.dumps(to_sarif(findings), ensure_ascii=False, indent=2),
         "cbom.json": json.dumps(to_cbom(state["assets"], name), ensure_ascii=False, indent=2),
     }
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if not (out_dir / ".gitignore").exists():  # the results must not end up in a commit or in the next audit
-        (out_dir / ".gitignore").write_text("*\n", encoding="utf-8")
+    _prepare(out_dir)
     for optional in ("changes.patch", "access-log.json"):  # do not leave the ones from a previous audit
         (out_dir / optional).unlink(missing_ok=True)
     if state["patch"]:
@@ -155,10 +181,17 @@ def audit(
     open_pr: bool = typer.Option(False, "--open-pr", help="Also push the branch and open a pull request (requires gh)."),
     test_cmd: Optional[str] = typer.Option(None, "--test-cmd", help="Test command; if it fails, the branch is not created."),
     fail_on: str = _FAIL_ON,
+    agent: bool = typer.Option(False, "--agent", help="The coding agent that runs this command (Claude Code, Codex…) does the job of the model, without an API key."),
+    resume: bool = typer.Option(False, "--continue", help="With --agent: goes on with the answers already written."),
 ) -> None:
     """Audits all the code and its infrastructure with an agent swarm that adapts to the size of the project."""
+    if resume and not agent:
+        raise typer.BadParameter("only with --agent", param_hint="--continue")
+    if agent and system:
+        raise typer.BadParameter("live systems change between steps; review them apart with `centinel inspect`", param_hint="--agent")
     _review(target, out_dir, fail_on, (data_years, migration_years, crqc_year), systems=_targets(system), sudo=sudo, connect=connect, offline=offline,
-            trivy_json=str(trivy_json) if trivy_json else None, top=top, max_llm=max_llm, concurrency=concurrency, fix=fix, open_pr=open_pr, test_cmd=test_cmd)
+            trivy_json=str(trivy_json) if trivy_json else None, top=top, max_llm=max_llm, concurrency=concurrency, fix=fix, open_pr=open_pr, test_cmd=test_cmd,
+            agent=agent, resume=resume)
 
 
 @app.command()
