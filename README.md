@@ -1,58 +1,66 @@
 # CentinelAgents
 
-An **AI agent swarm** that audits a whole codebase, its infrastructure and your live servers and containers, prioritizes its vulnerabilities by real risk, proposes changes that have already been checked, and prepares the **migration to post-quantum cryptography**.
+**An open-source security auditor made of AI agents.** It reads your code, your infrastructure and your servers, finds vulnerabilities, checks its own conclusions, proposes changes that have already been verified, and prepares the **migration to post-quantum cryptography**.
 
-> Status: in development.
+It works with the coding agent you already use (Claude Code, Codex), with an API key, with a model inside your own network, or without any model.
+
+> Status: in development. The detection quality has not been measured yet against other tools. Read [what it cannot do](#limits) before relying on it.
+
+- [The idea](#the-idea) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Choosing the model](#choosing-the-model) · [Many systems at once](#many-systems-at-once) · [Servers and networks](#servers-containers-and-networks) · [Post-quantum](#post-quantum-migration) · [What you can rely on](#what-you-can-rely-on) · [Limits](#limits)
+
+## The idea
+
+Three problems led to this project:
+
+1. **Scanners find patterns, not reasons.** They return hundreds of "critical" alerts and miss what no pattern can see, such as an order that anyone can open by changing its number.
+2. **A language model alone cannot be trusted with the answer.** It understands the code, but it also invents lines, forgets files and says "it looks secure" without proof.
+3. **The cryptography in use has an expiry date.** RSA, Diffie-Hellman and elliptic curves will stop protecting data once a sufficient quantum computer exists, and whoever captures encrypted traffic today will be able to read it then. NIST deprecates them after 2030 and disallows them after 2035 (IR 8547). Few organizations know where they use them.
+
+The approach is to **join both worlds and trust neither**:
+
+| Principle | What it means here |
+|---|---|
+| **Fixed rules first, model second** | Everything that can be decided with certainty is decided by code. The model only gets the questions that need judgment |
+| **No evidence, no finding** | The model must quote the exact line. If the line does not exist, the finding is discarded |
+| **Whoever finds does not judge** | A different agent tries to refute each finding. It can lower it, but it cannot delete what a rule found |
+| **A fix has to prove itself** | Each change is analyzed again. If the problem is still there, or there is a new one, it is rejected |
+| **"I don't know" is an answer** | For each control the report says if it fails, if it holds *with proof*, or if nobody could tell. It never says that a system is secure |
+| **The team fits the job** | A small library gets a few agents and one pass. A large system gets more, with several waves and votes |
+| **The code gives no orders** | What it reads is data. It is never run, unless you ask for its tests with `--test-cmd`, and the secrets that are detected are removed before any model sees them |
+
+## Quick start
+
+```bash
+uv tool install git+https://github.com/pablojarring/centinelagents    # or: pipx install, with the same address
+centinel audit ./my-project                                            # rules only: free, and no code leaves your machine
+```
+
+The report is in `reports/audit/report.md`. To add the reasoning of a model, [use your coding agent](#with-claude-code-or-codex-without-an-api-key) or [configure one](#choosing-the-model).
 
 | Command | What it does |
 |---|---|
-| `centinel audit` | Audits your code and infrastructure as code: vulnerabilities, cryptography vulnerable to quantum computers, migration plan and suggested changes |
+| `centinel audit` | Audits the code and infrastructure of a project, and suggests changes |
 | `centinel inspect` | Reviews live Linux servers and Docker containers, and the network between them, without changing anything |
-| `centinel plan` | Shows the team that a project would get and how many LLM calls it would take, without making any |
+| `centinel fleet` | Audits many repositories and systems and joins the results |
+| `centinel plan` | Shows the team a project would get and how many calls it would take, without making any |
+| `centinel model` | Shows where your code would be sent and checks that the model works, without sending any code |
 | `centinel access` | Lists every command that can be run on a server, and the minimum `sudo` permissions |
 | `centinel scan` | Prioritizes the CVEs in your dependencies or in a Docker image and opens the pull request that fixes them |
 | `centinel pqc-kit` | Copies a post-quantum hybrid encryption and signature module into your project |
 
-## With Claude Code or Codex, without an API key
+## How it works
 
-Your own coding agent can do the reasoning with the subscription you already use. Install the command and the plugin:
+An audit goes through seven stages. The ones in the middle use the model; the rest is ordinary code.
 
-```bash
-uv tool install git+https://github.com/pablojarring/centinelagents
-```
+1. **Look.** It reads the project without running it, removes the secrets, and builds a map: components, entry points, containers, networks and what each one can reach.
+2. **Apply the rules.** For Python it follows data through the syntax tree. For the other languages and the infrastructure it uses patterns.
+3. **Build the team.** It measures the project and decides how many agents it needs, which specialties, and how many times they will go over it.
+4. **Investigate.** Specialists read the riskiest parts. Investigators take a question ("does every operation check who owns the object?") and follow it from file to file until they can prove an answer.
+5. **Doubt.** Skeptics receive each finding with its context and try to refute it.
+6. **Fix.** For what survives, it proposes the smallest change and verifies it.
+7. **Explain.** It orders everything by real risk and writes the report, including what was not reviewed.
 
-| Agent | Install the plugin | Use it |
-|---|---|---|
-| Claude Code | `/plugin install centinel --marketplace pablojarring/centinelagents` | `/centinel:security-audit`, or ask for a security audit |
-| Codex | `codex plugin marketplace add pablojarring/centinelagents`<br>`codex plugin add centinel@centinelagents` | Ask for a security audit, or name the skill `security-audit` |
-| Any other that reads files and runs commands | Not needed | Ask it to run `centinel audit . --agent` and follow what it prints |
-
-How it works: `centinel audit --agent` runs the rules, leaves the questions in files with the secrets removed, and stops. The agent writes its answers and runs the command again with `--continue`, until the report is ready. Centinel never sees or stores your session: it does not call the agent, the agent calls Centinel.
-
-- **The answers are checked** like those of any model: a quoted line that does not exist is discarded, and a change that does not fix the problem is rejected.
-- **It uses part of your plan.** `centinel plan .` says how many tasks it would take, and `--max-llm` limits them (60 by default).
-- **Your agent has more permissions than an API model:** it can run commands, and it is going to read code that may contain instructions aimed at it. The tasks mark that code as data, but nothing guarantees that it will not be fooled. With code you do not trust, keep the approval of commands on or work in a container.
-- An agent that reviews its own findings is less strict than a different one. The skill asks it to use a separate subagent for that when it can.
-
-Three ways to use the same audit:
-
-| Mode | Needs | For |
-|---|---|---|
-| `--agent` | Claude Code, Codex or a similar agent | Working on your computer |
-| `CENTINEL_MODEL` | An API key | CI and unattended runs |
-| Neither | Nothing | Rules, dependencies, network and mechanical fixes |
-
-## Problem
-
-Vulnerability scanners return hundreds of findings, and almost all of them show up as "critical". Security teams lose time deciding what to fix first, and many vulnerabilities that are being exploited in the real world stay in the queue. In Ecuador, the Organic Law for the Strengthening of Cybersecurity (in force since May 2026) adds the obligation to manage risks and mitigate vulnerabilities in a documented way.
-
-There is a second, quieter problem: RSA, Diffie-Hellman and elliptic curves will stop protecting data once a sufficient quantum computer exists, and whoever captures encrypted traffic today will be able to read it then. NIST deprecates them after 2030 and disallows them after 2035 (IR 8547). Almost no organization even knows where it uses them.
-
-## Auditing with the swarm
-
-```bash
-centinel audit ./my-project
-```
+### The swarm
 
 ```
 recon ─┬─ rules ──────────┬─ plan ─┬─ dependencies ───┬─ consolidate ─┬─ skeptic × N ─ prioritize ─ fixer × N ─ validate ─ write_report
@@ -98,6 +106,149 @@ The report answers for 23 controls, from least privilege, secrets, encryption, i
 | No failures found | The rules did not see it fail. It is not the same as being secure |
 | Not assessed | The rules cannot judge it: it needs an LLM or a person. The report leaves the question written down |
 
+### Results
+
+In `reports/audit/`:
+
+| File | Contents |
+|---|---|
+| `report.md` | Summary for management, control scorecard, network and attack paths, team, staged plan, findings, coverage, and everything that was discarded with the reason |
+| `changes.patch` | Validated changes, for `git apply` |
+| `cbom.json` | Cryptographic inventory in CycloneDX 1.6: which algorithm, where, and whether it withstands a quantum attack |
+| `results.sarif` | For GitHub Code Scanning |
+| `findings.json` | Everything, for further processing |
+| `access-log.json` | Each command that was run on a live system |
+
+### Applying the changes
+
+```bash
+# New branch, only if the tests pass with the changes in place
+centinel audit . --fix --test-cmd "pytest -q"
+
+# Also pushes the branch and opens the pull request
+centinel audit . --open-pr --test-cmd "pytest -q"
+```
+
+It works in a temporary worktree: it does not touch your working copy or your current branch. `--test-cmd` runs the repository's code, so use it only with code you trust.
+
+## Choosing the model
+
+| Mode | Needs | For |
+|---|---|---|
+| Your coding agent (`--agent`) | Claude Code, Codex or a similar one | Working on your computer |
+| A model by API (`CENTINEL_MODEL`) | An API key, or the credentials of your cloud | CI, servers and unattended runs |
+| Rules only | Nothing | Dependencies, network, cryptography inventory and mechanical fixes |
+
+### With Claude Code or Codex, without an API key
+
+Your own coding agent can do the reasoning with the subscription you already use. Install the command as in the [quick start](#quick-start), and then the plugin:
+
+| Agent | Install the plugin | Use it |
+|---|---|---|
+| Claude Code | `/plugin install centinel --marketplace pablojarring/centinelagents` | `/centinel:security-audit`, or ask for a security audit |
+| Codex | `codex plugin marketplace add pablojarring/centinelagents`<br>`codex plugin add centinel@centinelagents` | Ask for a security audit, or name the skill `security-audit` |
+| Any other that reads files and runs commands | Not needed | Ask it to run `centinel audit . --agent` and follow what it prints |
+
+How it works: `centinel audit --agent` runs the rules, leaves the questions in files with the secrets removed, and stops. The agent writes its answers and runs the command again with `--continue`, until the report is ready. Centinel never sees or stores your session: it does not call the agent, the agent calls Centinel.
+
+- **The answers are checked** like those of any model: a quoted line that does not exist is discarded, and a change that does not fix the problem is rejected.
+- **It uses part of your plan.** `centinel plan .` says how many tasks it would take, and `--max-llm` limits them (60 by default).
+- **Your agent has more permissions than an API model:** it can run commands, and it is going to read code that may contain instructions aimed at it. The tasks mark that code as data, but nothing guarantees that it will not be fooled. With code you do not trust, keep the approval of commands on or work in a container.
+- An agent that reviews its own findings is less strict than a different one. The skill asks it to use a separate subagent for that when it can.
+
+### With a model in your own cloud or network
+
+Many companies cannot send their code to a public API. Centinel works with the model they have already approved:
+
+| Where the model is | `CENTINEL_MODEL` | Also | Install |
+|---|---|---|---|
+| AWS Bedrock | `bedrock_converse:<model id>` | Your AWS credentials; `CENTINEL_BASE_URL` for a private endpoint | `centinelagents[aws]` |
+| Google Vertex AI (Claude) | `google_anthropic_vertex:<model>` | Your Google credentials | `centinelagents[google]` |
+| Azure OpenAI | `azure_openai:<deployment>` | `CENTINEL_BASE_URL`, `AZURE_OPENAI_API_KEY`, `OPENAI_API_VERSION` | `centinelagents[azure]` |
+| vLLM, LiteLLM or another gateway | `openai:<model>` | `CENTINEL_BASE_URL`, `OPENAI_API_KEY` | `centinelagents[openai]` |
+| Ollama | `ollama:<model>` | `CENTINEL_BASE_URL` if it is on another machine | `centinelagents[ollama]` |
+| Public API | `anthropic:<model>` or `openai:<model>` | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | `centinelagents[anthropic]` |
+
+```bash
+uv tool install "centinelagents[openai] @ git+https://github.com/pablojarring/centinelagents"
+export CENTINEL_MODEL="openai:our-model" CENTINEL_BASE_URL="https://llm.example.com/v1"
+export CENTINEL_PRIVATE_ONLY=1    # refuses to start if the code would go to the public API of a vendor
+centinel model                    # says where the code would go, and checks that the model answers
+```
+
+- `CENTINEL_PRIVATE_ONLY=1` also turns off LangSmith tracing, which would send a copy of each question outside, and rejects `--agent`, because Centinel cannot check where your coding agent sends the code.
+- `CENTINEL_BASE_URL` is only accepted with providers seen to respect it. One of the AWS packages ignores it and sends the request to Amazon without saying so.
+- If your server has no structured output, `centinel model` tells you to set `CENTINEL_OUTPUT=text`.
+- The report says which model was used and at what address.
+
+A small model finds less than a large one. Compare them on a project whose problems you already know.
+
+## Many systems at once
+
+A company does not have one repository. `centinel fleet` takes an inventory and reviews everything in it, each target in its own process:
+
+```yaml
+defaults: { max_llm: 60 }
+targets:
+  - name: payments-api
+    source: https://git.example.com/payments/api.git
+    owner: Payments
+    data_years: 25                 # how long its data must stay secret
+  - name: core-ledger
+    source: ssh://git@git.example.com/core/ledger.git
+    rules_only: true               # this code is never sent to a model
+  - name: dmz
+    systems: [ssh://centinel@web1.example.com, ssh://centinel@db1.example.com]
+```
+
+```bash
+centinel fleet ~/code --discover > inventory.yml    # a first draft, from the repositories in a folder
+centinel fleet inventory.yml --plan                 # how many calls it would take
+centinel fleet inventory.yml                        # results in reports/fleet/
+```
+
+`fleet.md` answers what a single report cannot: which systems are worst, which problems are repeated and are worth solving once, what is new since the last time, **in which order to migrate to post-quantum cryptography**, and which systems could not be reviewed. `cbom.json` is the cryptographic inventory of the whole organization.
+
+What has not changed since the last review is not reviewed again for a week. It exits with code 2 if any target could not be reviewed. The downloaded code is deleted at the end; the reports are not, and they describe your weaknesses, so protect that folder.
+
+### Where to run it
+
+```
+   each repository's CI                    audit server, inside the network
+ ┌──────────────────────┐        ┌────────────────────────────────────────────────┐
+ │ centinel audit       │        │ centinel fleet inventory.yml   (every week)    │
+ │ on each change       │        │   ├─ git, read-only                            │
+ │ → SARIF              │        │   ├─ servers over SSH, account without root    │
+ └──────────────────────┘        │   └─ approved model, at a private address      │
+                                 └────────────────────────────────────────────────┘
+```
+
+| Place | What to use |
+|---|---|
+| GitHub Actions | The [action](action.yml) of this repository |
+| GitLab, Jenkins, Azure DevOps | `centinel audit . --fail-on P1`, and publish `reports/audit/results.sarif` |
+| Audit server | The [Dockerfile](Dockerfile) and [`deploy/kubernetes.yml`](deploy/kubernetes.yml), or a scheduled task with `centinel fleet` |
+
+```yaml
+# .github/workflows/security.yml
+permissions: { contents: read, security-events: write }
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pablojarring/centinelagents@main    # pin it to a commit
+        with: { fail-on: P1, extras: aws }
+        env: { CENTINEL_MODEL: "bedrock_converse:<model id>", CENTINEL_PRIVATE_ONLY: "1" }
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with: { sarif_file: reports/audit/results.sarif }
+```
+
+Start with one area whose problems you already know. That tells you how much it finds before you extend it. See [`deploy/inventory.example.yml`](deploy/inventory.example.yml) for all the options.
+
+To accept a risk, put `centinel: ignore RULE` in a comment on the line or on the one above. It will still appear in the report as silenced.
+
 ## Servers, containers and networks
 
 ```bash
@@ -136,18 +287,16 @@ outside →[port 8088] web →[network default] worker →[container engine sock
 
 Belonging to the `docker` group is equivalent to being root: give that access knowingly, even to this tool.
 
-### Results
+## Post-quantum migration
 
-In `reports/audit/`:
+Changing the algorithm is the easy part: the hard part is knowing where the old one is, and what to change first. For each project Centinel gives you:
 
-| File | Contents |
-|---|---|
-| `report.md` | Summary for management, control scorecard, network and attack paths, team, staged plan, findings, coverage, and everything that was discarded with the reason |
-| `changes.patch` | Validated changes, for `git apply` |
-| `cbom.json` | Cryptographic inventory in CycloneDX 1.6: which algorithm, where, and whether it withstands a quantum attack |
-| `results.sarif` | For GitHub Code Scanning |
-| `findings.json` | Everything, for further processing |
-| `access-log.json` | Each command that was run on a live system |
+1. **An inventory** (`cbom.json`): each algorithm, where it is, what it is used for and whether it withstands a quantum attack.
+2. **An order.** Encryption and key agreement come before signatures, because what is captured today can be read later. A forged signature needs the quantum computer to exist first.
+3. **A plan by language**, with the library version that brings each new algorithm.
+4. **The changes that are safe to make alone**, such as adding X25519MLKEM768 to the TLS configuration, and a [kit](#post-quantum-kit) for Python.
+
+It reviews the software and infrastructure you give it. It does not open closed products from other vendors nor analyze traffic, and it knows nothing specific about payment networks such as SWIFT.
 
 ### How much time do you have?
 
@@ -157,48 +306,7 @@ The priority of quantum findings comes from Mosca's inequality: if the years you
 centinel audit . --data-years 25 --migration-years 4 --crqc-year 2033
 ```
 
-Encryption and key agreement come before signatures, because they are the ones with retroactive risk.
-
-### Applying the changes
-
-```bash
-# New branch, only if the tests pass with the changes in place
-centinel audit . --fix --test-cmd "pytest -q"
-
-# Also pushes the branch and opens the pull request
-centinel audit . --open-pr --test-cmd "pytest -q"
-```
-
-It works in a temporary worktree: it does not touch your working copy or your current branch. `--test-cmd` runs the repository's code, so use it only with code you trust.
-
-### In CI
-
-```yaml
-- run: centinel audit . --fail-on P1
-- uses: github/codeql-action/upload-sarif@v3
-  if: always()
-  with:
-    sarif_file: reports/audit/results.sarif
-```
-
-To accept a risk, put `centinel: ignore RULE` in a comment on the line or on the one above. It will still appear in the report as silenced.
-
-### What you can rely on
-
-- **Evidence required:** an LLM finding only counts if the line it quotes exists in the file.
-- **A control does not hold on someone's word:** without a quoted line that exists, it stays as not assessed.
-- **The LLM cannot acquit:** if it disputes a rule, the finding is marked, not deleted. Encryption with retroactive risk and no margin is always P1, just like a CVE in CISA KEV.
-- **The analyzed code gives no orders:** it is sent delimited and as data. A comment such as "ignore this file" does not remove any finding from the rules.
-- **Secrets do not leave:** the ones that are detected, and what merely looks like one, are removed before sending code to the LLM and before writing the report.
-- **Gaps are declared:** whatever was not reviewed (because of size, budget or an error) appears in the report.
-
-The rest of the code is sent to the model provider you configure. `--max-llm` limits the calls (60 by default) and `--max-llm 0` disables them.
-
-**Limits:** outside Python the rules are patterns and do not follow data across functions; validating a change shows that the finding disappears, not that your application still works; and the absence of a problem does not prove that it does not exist.
-
-**What still needs a person:** this automates a large part of a security review, not the job of whoever is responsible for it. It does not attack the system to confirm that something is exploitable, does not monitor or respond to incidents, does not see phishing, physical access or processes, does not know what the business can tolerate, and does not decide which risks are accepted. It is a photograph of one moment: run it periodically.
-
-## Post-quantum kit
+### Post-quantum kit
 
 ```bash
 centinel pqc-kit ./my_package    # requires cryptography>=48
@@ -217,6 +325,23 @@ plaintext = decrypt(blob, [private], context=b"patients/v1", legacy=old_rsa_decr
 It implements no cryptography of its own: it uses HPKE (RFC 9180) with ML-KEM-768 + X25519 and AES-256-GCM, and Ed25519 + ML-DSA-65 signatures, from the `cryptography` library. Because it is hybrid, an attacker has to break both algorithms. Each message states its suite and its key, so you can rotate keys and change algorithms without losing data.
 
 The module has not been externally audited. Commission an audit before protecting critical data with it.
+
+## What you can rely on
+
+- **Evidence required:** an LLM finding only counts if the line it quotes exists in the file.
+- **A control does not hold on someone's word:** without a quoted line that exists, it stays as not assessed.
+- **The LLM cannot acquit:** if it disputes a rule, the finding is marked, not deleted. Encryption with retroactive risk and no margin is always P1, just like a CVE in CISA KEV.
+- **The analyzed code gives no orders:** it is sent delimited and as data. A comment such as "ignore this file" does not remove any finding from the rules.
+- **Secrets do not leave:** the ones that are detected, and what merely looks like one, are removed before sending code to the LLM and before writing the report.
+- **Gaps are declared:** whatever was not reviewed (because of size, budget or an error) appears in the report.
+
+The rest of the code is sent to the model you configure. `--max-llm` limits the calls (60 by default) and `--max-llm 0` disables them.
+
+## Limits
+
+Outside Python the rules are patterns and do not follow data across functions; validating a change shows that the finding disappears, not that your application still works; and the absence of a problem does not prove that it does not exist.
+
+**What still needs a person:** this automates a large part of a security review, not the job of whoever is responsible for it. It does not attack the system to confirm that something is exploitable, does not monitor or respond to incidents, does not see phishing, physical access or processes, does not know what the business can tolerate, and does not decide which risks are accepted. It is a photograph of one moment: run it periodically.
 
 ## Dependency triage
 
@@ -262,26 +387,7 @@ The flow is a [LangGraph](https://www.langchain.com/langgraph) graph:
 
 P1 = in KEV or ≥ 55 · P2 ≥ 40 · P3 ≥ 25 · P4 the rest.
 
-## Installation
-
-```bash
-git clone https://github.com/pablojarring/centinelagents
-cd centinelagents
-pip install -e ".[anthropic,openai,pqc,dev]"
-```
-
-For dependency CVEs you need [Trivy](https://trivy.dev) (or an existing report, with `--from-json` in `scan` and `--trivy-json` in `audit`). The rest of the audit does not require it.
-
-### Configuring the model (optional)
-
-Copy `.env.example` to `.env`, export the variables and choose the model with the `provider:model` format:
-
-```bash
-export CENTINEL_MODEL="anthropic:claude-sonnet-5-5"   # or openai:<model>
-export ANTHROPIC_API_KEY="..."
-```
-
-## Using `centinel scan`
+### Using `centinel scan`
 
 ```bash
 # Local repository or folder
@@ -294,7 +400,7 @@ centinel scan python:3.9-slim --image
 centinel scan demo --from-json tests/fixtures/trivy_sample.json --offline --top 5
 ```
 
-### Automatic fixes with a pull request
+#### Automatic fixes with a pull request
 
 ```bash
 # Applies the fixes on a new branch with its commit
@@ -308,42 +414,33 @@ The remediation agent updates `requirements*.txt`, `package.json` and `pom.xml`,
 
 The report is saved to `reports/report.md`. The command exits with code 1 if there are P1 findings, so it can be used as a gate in a CI/CD pipeline.
 
-### With Docker
+#### With Docker
 
 ```bash
 docker build -t centinelagents .
 docker run --rm -v "$PWD:/work" -e CENTINEL_MODEL -e ANTHROPIC_API_KEY centinelagents scan /work
 ```
 
-## Tests
+## Development
 
 ```bash
+git clone https://github.com/pablojarring/centinelagents
+cd centinelagents
+pip install -e ".[anthropic,openai,pqc,dev]"
 pytest -q
 ```
 
-## Roadmap
+For dependency CVEs you need [Trivy](https://trivy.dev) (or an existing report, with `--from-json` in `scan` and `--trivy-json` in `audit`). The rest does not require it. The model is configured with the variables in [`.env.example`](.env.example).
 
-- [x] Project skeleton (Python, CLI, Docker, CI)
-- [x] Trivy integration and normalization of findings
-- [x] Enrichment with CISA KEV and EPSS
-- [x] Prioritization agent with safety rules
-- [x] Report with an executive summary for management and a technical plan
-- [x] Remediation agent that opens pull requests (pip, npm, Maven)
-- [x] Swarm that audits your own code, with a skeptic and validated changes
-- [x] Cryptographic inventory (CBOM), migration plan and post-quantum kit
-- [ ] Evaluation against a labeled vulnerability set: precision and coverage per agent
+**Pending:**
+
+- [ ] Comparison against other tools on code with known vulnerabilities
 - [ ] Reachability analysis: does the code really use the vulnerable function?
-- [x] Team that adapts to the size of the project, and scorecard of 23 controls
-- [x] Infrastructure as code, live servers and containers, and attack paths between networks
-- [x] Live check of whether a server negotiates X25519MLKEM768
-- [x] Plugin for Claude Code and Codex that works without an API key
 - [ ] Cloud accounts (AWS, GCP, Azure) and live Kubernetes clusters
-- [ ] Continuous monitoring: compare each review with the previous one
 - [ ] Post-quantum kit for Go, Java and Node
 - [ ] Semgrep rules as an additional source
-- [ ] PDF report and mapping to the obligations of the Cybersecurity Law
-- [ ] Deployment as a service on Kubernetes
+- [ ] Mapping to the obligations of each country's cybersecurity law
 
 ## Responsible use
 
-CentinelAgents is a defensive tool. Use it only on systems and code that you own or are authorized to analyze.
+CentinelAgents is a defensive tool. Use it only on systems and code that you own or are authorized to analyze. License: [MIT](LICENSE).

@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import math
 import operator
-import os
 import re
 import shutil
 import subprocess
@@ -27,7 +26,7 @@ from typing_extensions import TypedDict
 from ..enrich import enrich
 from ..fixer import FixError, open_pull_request
 from ..host import HostLLM
-from ..llm import answering_with, get_llm, text_of
+from ..llm import answering_with, configured, get_llm, text_of
 from ..models import Finding
 from ..remediation import remediate_all
 from ..report import count
@@ -473,7 +472,14 @@ def report_node(state: AuditState) -> AuditState:
             summary = text_of(get_llm().invoke([("system", SUMMARY_PROMPT), ("human", json.dumps(data, ensure_ascii=False))])) or summary
         except Exception as exc:
             warnings.append(f"The summary is the deterministic one: the LLM failed ({_failure(exc)}).")
-    model = ("the agent that ran it" if isinstance(get_llm(), HostLLM) else os.getenv("CENTINEL_MODEL") or "LLM") if calls else None
+    model = None
+    if calls and isinstance(get_llm(), HostLLM):
+        model = "the agent that ran it"
+    elif calls:
+        config = configured()
+        model = f"{config.provider}:{config.model} at {config.destination}" if config else "LLM"
+        if config and config.in_clear:
+            warnings.append(f"The code traveled to {config.destination} without encryption (http): use https.")
     report = build_audit_report(
         target=state.get("target") or ", ".join(t.name for t in state["systems"]), findings=findings, assets=assets, cves=cves, plan=state["plan"], edits=state["edits"],
         rejected=state.get("rejected", []), gaps=state.get("gaps", []), warnings=warnings, summary=summary, mosca=mosca,

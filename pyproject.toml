@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "centinelagents"
-version = "0.3.0"
+version = "0.4.0"
 description = "AI agent swarm that audits code, prioritizes vulnerabilities and prepares the post-quantum migration"
 readme = "README.md"
 license = "MIT"
@@ -22,7 +22,11 @@ dependencies = [
 
 [project.optional-dependencies]
 anthropic = ["langchain-anthropic"]
-openai = ["langchain-openai"]
+openai = ["langchain-openai"]  # also vLLM, LiteLLM and other gateways
+aws = ["langchain-aws"]
+google = ["langchain-google-vertexai[anthropic]"]
+azure = ["langchain-openai"]
+ollama = ["langchain-ollama"]
 pqc = ["cryptography>=48"]
 dev = ["pytest", "cryptography>=48"]
 

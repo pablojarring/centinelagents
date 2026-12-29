@@ -57,6 +57,10 @@ Read `report.md` in the results folder (`reports/audit/` by default) and tell th
 
 `changes.patch` has the fixes that passed the checks. Offer to apply it, and apply it only if the user agrees; then run the project's tests. Do not use `--fix`, `--open-pr` or `--test-cmd` unless the user asks for them.
 
+## Several projects
+
+`centinel fleet FOLDER --discover > inventory.yml` lists the repositories under a folder. Show the list to the user and let them remove what they do not want. Then `centinel fleet inventory.yml --plan` says how many tasks there would be in total; agree on that number before starting, because it adds up quickly. `centinel fleet inventory.yml --agent --fail-on never` works like an audit: exit code 3, tasks, and `--continue`. The joined report is `reports/fleet/fleet.md`. Exit code 2 means that a target could not be reviewed: say which one.
+
 ## Servers and containers
 
 ```bash

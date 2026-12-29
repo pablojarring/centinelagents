@@ -152,7 +152,7 @@ def test_plugin_matches_the_command():
     skill = (plugin / "skills/security-audit/SKILL.md").read_text()
     front, body = skill.split("---\n")[1:3]
     assert re.search(r"^name: security-audit$", front, re.M) and len(re.search(r"^description: (.+)$", front, re.M).group(1)) <= 1024
-    known = "".join(CliRunner().invoke(app, [c, "--help"], env={"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"}).output for c in ("audit", "inspect"))
+    known = "".join(CliRunner().invoke(app, [c, "--help"], env={"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"}).output for c in ("audit", "inspect", "fleet"))
     for option in set(re.findall(r"`[^`]*?(--[a-z-]+)", body)):
         assert option in known, option
     # Approving `centinel audit` in advance would also approve --test-cmd, which runs any command.

@@ -1,0 +1,113 @@
+# Weekly review from inside the network. Before using it:
+# - build the Dockerfile of this repository, push it to your registry and put its digest below
+# - create the secret `centinel-git` with the read-only credentials: `gitconfig` and `git-credentials`
+# - create the secret `centinel-model` with the `api-key` of your model
+# - create the config map `centinel-inventory` from your inventory.yml, with `offline: true` in its defaults
+# - allow, in the network policy, only the addresses of your git server and your model
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: centinel
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: centinel
+  namespace: centinel
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: centinel-results
+  namespace: centinel
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: centinel
+  namespace: centinel
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.10/32   # git server
+        - ipBlock:
+            cidr: 10.0.0.20/32   # model
+      ports:
+        - { protocol: TCP, port: 443 }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: centinel
+  namespace: centinel
+spec:
+  schedule: "17 3 * * 6"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          serviceAccountName: centinel
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: centinel
+              image: registry.example.com/centinelagents@sha256:0000000000000000000000000000000000000000000000000000000000000000
+              args: [fleet, /inventory/inventory.yml, --out-dir, /results, --jobs, "4"]
+              env:
+                - { name: CENTINEL_MODEL, value: "openai:your-model" }
+                - { name: CENTINEL_BASE_URL, value: "https://llm.example.com/v1" }
+                - { name: CENTINEL_PRIVATE_ONLY, value: "1" }
+                - { name: GIT_CONFIG_GLOBAL, value: /git/gitconfig }
+                - name: OPENAI_API_KEY
+                  valueFrom:
+                    secretKeyRef: { name: centinel-model, key: api-key }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests: { cpu: 500m, memory: 1Gi }
+                limits: { cpu: "4", memory: 6Gi }
+              volumeMounts:
+                - { name: results, mountPath: /results }
+                - { name: inventory, mountPath: /inventory, readOnly: true }
+                - { name: git, mountPath: /git, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: results
+              persistentVolumeClaim: { claimName: centinel-results }
+            - name: inventory
+              configMap: { name: centinel-inventory }
+            - name: git
+              secret: { secretName: centinel-git, defaultMode: 0440 }
+            - name: tmp
+              emptyDir: { sizeLimit: 5Gi }

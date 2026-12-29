@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from pathlib import Path
 from threading import Lock
 
 from pydantic import BaseModel, ValidationError
+
+from .llm import explain, parse_answer
 
 KINDS = {"LLMFindings": "review", "LLMStep": "investigate", "LLMVerdicts": "challenge", "LLMEdits": "fix"}
 
@@ -52,10 +53,9 @@ class HostLLM:
         answer, problem = self.answers / f"{name}.json", ""
         if answer.is_file() and not answer.is_symlink():
             try:
-                text = re.sub(r"^\s*```(?:json)?\s*\n(.*)\n\s*```\s*$", r"\1", answer.read_text(encoding="utf-8"), flags=re.S)
-                return schema.model_validate_json(text)
+                return parse_answer(schema, answer.read_text(encoding="utf-8"))
             except ValidationError as exc:
-                problem = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'JSON'}: {e['msg']}" for e in exc.errors()[:3])
+                problem = explain(exc)
             except (OSError, UnicodeDecodeError) as exc:
                 problem = type(exc).__name__
         system, material = messages[0][1], messages[1][1]

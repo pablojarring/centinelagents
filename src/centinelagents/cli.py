@@ -1,4 +1,4 @@
-"""Command-line interface: `centinel scan`, `audit`, `inspect`, `plan`, `access` and `pqc-kit`."""
+"""Command-line interface: `centinel audit`, `inspect`, `fleet`, `scan`, `plan`, `model`, `access` and `pqc-kit`."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Optional
 import typer
 
 from .graph import build_graph
+from .llm import ModelError, configured, get_llm, private_only, try_model
 from .report import count
 from .scanner import ScannerError
 
@@ -20,6 +21,18 @@ app = typer.Typer(help="CentinelAgents: AI agents that audit code and triage vul
 @app.callback()
 def main() -> None:
     """CentinelAgents."""
+
+
+def _check_model(agent: bool = False) -> None:
+    """Before starting, so that a wrong configuration does not leave an audit half done or send code where it should not go."""
+    try:
+        if agent and private_only():
+            raise ModelError("CENTINEL_PRIVATE_ONLY is on and with --agent the code goes wherever your coding agent sends it, which Centinel cannot check")
+        if not agent:
+            get_llm()
+    except ModelError as exc:
+        typer.secho(f"Model: {exc}.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
 
 
 @app.command()
@@ -34,6 +47,7 @@ def scan(
     open_pr: bool = typer.Option(False, "--open-pr", help="Also push the branch and open a pull request (requires gh)."),
 ) -> None:
     """Scans, prioritizes and generates the vulnerability report."""
+    _check_model()
     graph = build_graph()
     try:
         state = graph.invoke(
@@ -113,6 +127,8 @@ def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, 
 
     if fail_on not in {*PRIORITY_ORDER, "never"}:
         raise typer.BadParameter("use P1, P2, P3, P4 or 'never'", param_hint="--fail-on")
+    if options["max_llm"]:
+        _check_model(agent)
     host = None
     if agent:
         _prepare(out_dir)
@@ -232,6 +248,94 @@ def access(user: str = typer.Option("centinel", "--user", help="Account that wil
     for p in PROBES.values():
         typer.echo(f"# {p.why}{' (more with sudo)' if p.root else ''}\n{' '.join(p.argv)}")
     typer.echo("\n" + sudoers_policy(user))
+
+
+@app.command()
+def model() -> None:
+    """Shows where the code would be sent and checks that the model answers, without sending any code."""
+    _check_model()
+    config = configured()
+    if config is None:
+        typer.echo("No model: CENTINEL_MODEL is empty. The audits use only rules, or your coding agent with --agent.")
+        return
+    typer.echo(f"Model: {config.provider}:{config.model}\nThe code goes to: {config.destination}" + ("" if config.private else " (outside your infrastructure)"))
+    if config.in_clear:
+        typer.secho("Warning: the address uses http, so the code would travel without encryption.", fg=typer.colors.YELLOW, err=True)
+    from .swarm.rules import redact_message
+
+    works, problems = try_model()
+    for output, problem in problems.items():
+        typer.secho(f"{output} output does not work: {redact_message(problem)[:300]}", fg=typer.colors.YELLOW, err=True)
+    if works is None:
+        raise typer.Exit(code=2)
+    typer.echo(f"It answers correctly with {works} output." + (" Set CENTINEL_OUTPUT=text." if works != config.output and works == "text" else ""))
+
+
+@app.command()
+def fleet(
+    inventory: Path = typer.Argument(..., exists=True, help="YAML file with the repositories and systems to review, or a folder with --discover."),
+    out_dir: Path = typer.Option(Path("reports/fleet"), "--out-dir", help="Results folder."),
+    jobs: int = typer.Option(4, "--jobs", min=1, max=64, help="Targets reviewed at the same time."),
+    plan_only: bool = typer.Option(False, "--plan", help="Only show the size of each target and how many LLM calls it would take."),
+    discover: bool = typer.Option(False, "--discover", help="Print an inventory with the git repositories found under the folder, to review and complete."),
+    force: bool = typer.Option(False, "--force", help="Also review what has not changed since the last time."),
+    max_age: float = typer.Option(7, "--max-age-days", min=0, help="Review again what has not changed after this many days."),
+    timeout: float = typer.Option(120, "--timeout", min=1, help="Minutes allowed for each target."),
+    fail_on: str = _FAIL_ON,
+    agent: bool = typer.Option(False, "--agent", help="The coding agent that runs this command does the job of the model, without an API key."),
+    resume: bool = typer.Option(False, "--continue", help="With --agent: goes on with the answers already written."),
+) -> None:
+    """Audits many repositories and systems, and joins the results in a single report."""
+    from . import fleet as many
+
+    if discover:
+        if not inventory.is_dir():
+            raise typer.BadParameter("--discover needs a folder", param_hint="INVENTORY")
+        typer.echo(many.discover(inventory), nl=False)
+        return
+    if fail_on not in {*many.PRIORITIES, "never"}:
+        raise typer.BadParameter("use P1, P2, P3, P4 or 'never'", param_hint="--fail-on")
+    if resume and not agent:
+        raise typer.BadParameter("only with --agent", param_hint="--continue")
+    try:
+        targets = many.load(inventory)
+    except many.FleetError as exc:
+        typer.secho(f"Inventory: {exc}.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
+    _prepare(out_dir)
+    if plan_only:
+        rows = many.estimate(targets, out_dir)
+        for t, size, calls in rows:
+            limit = f", limited to {t.max_llm}" if calls > t.max_llm else ""
+            typer.echo(f"{t.name}: {size}" + (f", about {calls} calls{limit}" if calls else ", only rules" if t.rules_only else ""))
+        typer.echo(f"Total: at most {sum(min(c, t.max_llm) for t, _, c in rows)} calls to the model.")
+        return
+    if not all(t.rules_only for t in targets):
+        _check_model(agent)
+
+    def progress(o) -> None:
+        typer.echo(f"{o.target.name}: " + {"done": f"{len(o.findings)} findings", "unchanged": "no changes since the last review",
+                                         "pending": count(len(o.tasks), "task") + " to answer", "failed": f"FAILED, {o.detail}"}[o.status])
+
+    outcomes = many.run(targets, out_dir, jobs=jobs, agent=agent, resume=resume, force=force, max_age_days=max_age, timeout=timeout * 60, progress=progress)
+    config = configured()
+    engine = "rules + the agent that ran it" if agent else f"rules + {config.provider}:{config.model} at {config.destination}" if config else "rules (no LLM)"
+    files = many.write(outcomes, out_dir, engine)
+    tasks = [t for o in outcomes for t in o.tasks]
+    if tasks:
+        typer.echo(f"NOT FINISHED: {count(len(tasks), 'task')} to answer. Read each file and write its answer where it says:")
+        for t in tasks[:40]:
+            typer.echo(f"- {t}")
+        if len(tasks) > 40:
+            typer.echo(f"The remaining {len(tasks) - 40} will be listed again when you continue.")
+        again = sys.argv[1:] + ([] if "--continue" in sys.argv else ["--continue"])
+        typer.echo(f"Then run: centinel {shlex.join(again)}")
+        raise typer.Exit(code=3)
+    typer.echo("Results: " + ", ".join(map(str, files)))
+    if any(o.status == "failed" for o in outcomes):
+        raise typer.Exit(code=2)
+    if fail_on != "never" and any(o.priority(p) for o in outcomes for p in many.PRIORITIES[: many.PRIORITIES.index(fail_on) + 1]):
+        raise typer.Exit(code=1)
 
 
 @app.command("pqc-kit")
