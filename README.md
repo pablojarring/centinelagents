@@ -339,6 +339,8 @@ The rest of the code is sent to the model you configure. `--max-llm` limits the 
 
 ## Limits
 
+**Rules alone find little in application code.** We took three Python packages with vulnerabilities published by others (`mysql-mcp-server` 0.2.2, `praisonai-platform` 0.1.8 and `pyjwt` 2.13.0), 18 in total. With rules only, Centinel found 1, the SQL injection. The Semgrep community rules for Python found the same one. The other 17 are flaws of logic, permissions or protocol, which need the reasoning of a model. How many a model finds through Centinel is not measured yet.
+
 Outside Python the rules are patterns and do not follow data across functions; validating a change shows that the finding disappears, not that your application still works; and the absence of a problem does not prove that it does not exist.
 
 **What still needs a person:** this automates a large part of a security review, not the job of whoever is responsible for it. It does not attack the system to confirm that something is exploitable, does not monitor or respond to incidents, does not see phishing, physical access or processes, does not know what the business can tolerate, and does not decide which risks are accepted. It is a photograph of one moment: run it periodically.
@@ -434,7 +436,7 @@ For dependency CVEs you need [Trivy](https://trivy.dev) (or an existing report, 
 
 **Pending:**
 
-- [ ] Comparison against other tools on code with known vulnerabilities
+- [ ] Comparison with a model, against other agents, on code with known vulnerabilities
 - [ ] Reachability analysis: does the code really use the vulnerable function?
 - [ ] Cloud accounts (AWS, GCP, Azure) and live Kubernetes clusters
 - [ ] Post-quantum kit for Go, Java and Node
