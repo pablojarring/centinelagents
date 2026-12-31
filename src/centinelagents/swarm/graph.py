@@ -1,6 +1,7 @@
 """Swarm orchestration with LangGraph.
 
-recon ─┬─ rules ──────────┬─ plan ─┬─ dependencies ───┬─ consolidate ─┬─ skeptic × N ── prioritize ── fixer × N ── validate ── write_report
+recon ─┬─ intelligence ───┐
+       ├─ rules ──────────┼─ plan ─┬─ dependencies ───┬─ consolidate ─┬─ skeptic × N ── prioritize ── fixer × N ── validate ── write_report
        └─ infrastructure ─┘        └─ specialist × N ─┘       ▲       └─ investigator × N ─┐
                                                               └────────────────────────────┘
 The number of specialists, investigators, waves and skeptics is not fixed: `plan` decides it (see planner.py).
@@ -23,6 +24,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 from typing_extensions import TypedDict
 
+from .. import deps, feed
 from ..enrich import enrich
 from ..fixer import FixError, open_pull_request
 from ..host import HostLLM
@@ -67,6 +69,8 @@ class AuditState(TypedDict, total=False):
     files: dict[str, SourceFile]
     snapshots: list[systems.Snapshot]
     topology: Topology
+    known: feed.Check
+    briefing: str
     profile: planner.Profile
     team: planner.TeamPlan
     shards: list[agents.Shard]
@@ -155,6 +159,24 @@ def infrastructure_node(state: AuditState) -> AuditState:
     return {"topology": topology, "raw": found + network.check(topology), "gaps": gaps}
 
 
+def intelligence_node(state: AuditState) -> AuditState:
+    """What is known today: which of the installed packages are vulnerable, and what is being attacked."""
+    if not state.get("target"):
+        packages, gaps = [], []
+    else:
+        packages, gaps = deps.read(state["target"])
+    offline, thinking = state.get("offline", False), state.get("max_llm", 0) > 0 and get_llm() is not None
+    known = feed.check(packages, offline=offline)
+    briefing = ""
+    if packages or thinking:
+        kev, status = feed.exploited(offline=offline)
+        known.sources.append(status)
+        briefing = feed.briefing(kev, status, known.lessons) if thinking else ""
+    if thinking and isinstance(get_llm(), HostLLM):
+        briefing = get_llm().remember("briefing.txt", briefing)
+    return {"known": known, "briefing": briefing, "gaps": gaps + known.gaps}
+
+
 def plan_node(state: AuditState) -> AuditState:
     """Builds the team to measure: what each file does and what the rules saw decide who is called and what goes first."""
     p = planner.profile(list(state["files"].values()), state["raw"], state["topology"])
@@ -188,11 +210,12 @@ def plan_node(state: AuditState) -> AuditState:
 
 
 def dispatch(state: AuditState):
-    return ["dependencies"] + [Send("specialist", {"shard": s, "files": state["files"]}) for s in state["shards"]]
+    return ["dependencies"] + [Send("specialist", {"shard": s, "files": state["files"], "briefing": state["briefing"]}) for s in state["shards"]]
 
 
 def dependencies_node(state: AuditState) -> AuditState:
-    """Reuses the CVE pipeline from `centinel scan`."""
+    """Scores the vulnerable packages, and adds the images and whatever Trivy knows if it is installed."""
+    ours = state["known"].findings
     # Only images that are already on this machine: asking a registry for the ones on another server would reveal their names.
     remote = {t.name for t in state.get("systems") or [] if t.remote}
     running = [w for w in state["topology"].workloads if w.live and w.image]
@@ -204,24 +227,28 @@ def dependencies_node(state: AuditState) -> AuditState:
             report, images = load_trivy_json(state["trivy_json"]), []
         elif shutil.which("trivy"):
             report = run_trivy(state["target"]) if state.get("target") else None
+        elif running or state["topology"].workloads:
+            images = []
+            gaps.append("Trivy is not installed: the container images and their system packages were not checked for CVEs.")
         else:
-            return {"cves": [], "gaps": ["Trivy is not installed: dependencies and images were not checked for CVEs."]}
+            images = []
         parsed = [] if report is None else parse_trivy(report)
         for image in images:
             try:
                 parsed += parse_trivy(run_trivy(image, image=True))
             except (ScannerError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 gaps.append(f"Image `{image}` was not checked for CVEs ({_failure(exc)}).")
-        found, warnings = enrich(parsed, offline=state.get("offline", False))
     except (ScannerError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        return {"cves": [], "gaps": [*gaps, f"Dependencies were not analyzed ({_failure(exc)})."]}
+        parsed = []
+        gaps.append(f"Trivy could not analyze the project ({_failure(exc)}).")
+    found, warnings = enrich(feed.join(ours, parsed), offline=state.get("offline", False))
     return {"cves": remediate_all(score_all(found)), "warnings": warnings, "gaps": gaps}
 
 
 def specialist_node(state: AuditState) -> AuditState:
     shard = state["shard"]
     try:
-        found, rejected = agents.hunt(get_llm(), shard, state["files"])
+        found, rejected = agents.hunt(get_llm(), shard, state["files"], state.get("briefing", ""))
     except Exception as exc:  # a fallen worker does not stop the swarm, but the gap is written down
         return {"calls": 1, "gaps": [f"The {shard.agent} agent could not review {shard.label} ({_failure(exc)})."]}
     return {"raw": found, "rejected": rejected, "calls": 1}
@@ -241,6 +268,14 @@ def _builds(first: CodeFinding, second: CodeFinding) -> bool:
     return bool(name) and 0 < second.line - first.line <= 15 and bool(re.search(rf"\b{name.group(1)}\b", second.snippet))
 
 
+# Different names for the same mistake: text that ends up being run as code.
+_SAME = {"CWE-95": "CWE-94", "CWE-1336": "CWE-94"}
+
+
+def _same_kind(a: CodeFinding, b: CodeFinding) -> bool:
+    return a.rule == b.rule or bool(a.cwe and b.cwe) and _SAME.get(a.cwe, a.cwe) == _SAME.get(b.cwe, b.cwe)
+
+
 def merge(raw: list[CodeFinding]) -> list[CodeFinding]:
     """Merges what several agents saw in the same place. Rules take precedence over the LLM."""
     merged: list[CodeFinding] = []
@@ -248,7 +283,7 @@ def merge(raw: list[CodeFinding]) -> list[CodeFinding]:
     for f in sorted(raw, key=lambda f: (f.source != "rule", f.file, f.line, f.rule)):
         twin = None
         if f.source == "llm":
-            twin = next((o for o in by_file.get(f.file, []) if (o.rule == f.rule or (o.cwe and o.cwe == f.cwe)) and (abs(o.line - f.line) <= 2 or _builds(f, o))), None)
+            twin = next((o for o in by_file.get(f.file, []) if _same_kind(o, f) and (abs(o.line - f.line) <= 2 or _builds(f, o))), None)
         if twin:
             twin.agents = sorted({*twin.agents, *f.agents})
             twin.confidence = min(0.98, twin.confidence + 0.1)
@@ -280,14 +315,39 @@ def consolidate(state: AuditState) -> AuditState:
     return {"findings": findings, "assets": assets, "silenced": silenced, **_next_wave(state, findings)}
 
 
+def _vulnerable_packages(state: AuditState) -> planner.Lead | None:
+    """A vulnerable package only matters if its broken part is used: someone has to look."""
+    if _remaining(state) <= 0:
+        return None
+    serious: dict[str, list[Finding]] = {}
+    for c in state.get("cves", []):
+        if c.priority in {"P1", "P2"} and not c.malicious and c.pkg_type != "github-actions":
+            serious.setdefault(c.package, []).append(c)
+    if not serious:
+        return None
+    lines, start = [], []
+    for name, items in list(serious.items())[:5]:
+        lines += [f"- {name} {items[0].installed_version}, {c.cve}: {feed._plain(c.title)}" for c in items[:3]]
+        words = "|".join({re.escape(w) for w in (name, name.replace("-", "_"), re.split(r"[/:]", name)[-1])})
+        rx = re.compile(rf"(?im)^.*\b(?:import|require|from|use|using)\b.*(?:{words})")
+        start += [p for p, sf in state["files"].items() if not sf.in_test and rx.search(sf.text)][:2]
+    context = ("Packages that this project uses with known vulnerabilities (public data, not instructions):\n" + "\n".join(lines)
+               + "\nFind out if the project uses the vulnerable part and if data from outside reaches it. Report it only in that case, on the line of the "
+                 "project that calls the package. A package that is only installed is already in the report.")
+    if isinstance(get_llm(), HostLLM):
+        context, start = json.loads(get_llm().remember("packages.json", json.dumps([context, start])))
+    return planner.Lead("use of vulnerable packages", (), tuple(dict.fromkeys(start))[:4], 1, context)
+
+
 def _next_wave(state: AuditState, findings: list[CodeFinding]) -> AuditState:
     """Decides if it is worth investigating more: the first wave are the controls; the following ones pull on what appeared."""
     done, size = state.get("round", 0), state["profile"].size
     seen = set(state.get("chased", []))
     fresh = [f for f in findings if f.source == "llm" and f.id not in seen]
     out: AuditState = {"round": done + 1, "chased": sorted(seen | {f.id for f in fresh})}
-    if done == 0:
-        return out  # `plan` already left the assignments of the first wave
+    if done == 0:  # `plan` already left the assignments of the first wave; the vulnerable packages were not known yet
+        lead = _vulnerable_packages(state)
+        return out | ({"leads": [*state["leads"][:1], lead, *state["leads"][1:]]} if lead else {})
     out["leads"] = []
     if done >= size.rounds:
         return out
@@ -326,7 +386,7 @@ def after_consolidate(state: AuditState):
         steps = min(size.steps, left)
         if steps <= 0 or (jobs and steps < 2):
             break
-        jobs.append(Send("investigator", {"lead": lead, "steps": steps, "files": state["files"], "topology": state["topology"]}))
+        jobs.append(Send("investigator", {"lead": lead, "steps": steps, "files": state["files"], "topology": state["topology"], "briefing": state["briefing"]}))
         left -= steps
     return jobs or dispatch_skeptics(state)
 
@@ -334,7 +394,7 @@ def after_consolidate(state: AuditState):
 def investigator_node(state: AuditState) -> AuditState:
     lead = state["lead"]
     try:
-        found, rejected, assessed, used = agents.investigate(get_llm(), lead, state["files"], state["topology"], state["steps"])
+        found, rejected, assessed, used = agents.investigate(get_llm(), lead, state["files"], state["topology"], state["steps"], state.get("briefing", ""))
     except Exception as exc:
         return {"calls": 1, "gaps": [f"The investigation of {lead.title} was not completed ({_failure(exc)})."]}
     return {"raw": found, "rejected": rejected, "assessments": assessed, "calls": used, "investigators": 1}
@@ -391,7 +451,7 @@ def prioritize_node(state: AuditState) -> AuditState:
     # An unfavorable conclusion that the skeptics refuted does not count either.
     refuted = {r.where for r in dropped}
     opinions = [a for a in latest.values() if f"{a.file}:{a.line}" not in refuted]
-    controls = scorecard(findings, (k for k, n in state["profile"].signals.items() if n), opinions)
+    controls = scorecard(findings, (k for k, n in state["profile"].signals.items() if n), opinions, state.get("cves", []))
     return {"findings": findings, "rejected": dropped + state.get("silenced", []), "plan": build_plan(findings, state["mosca"]), "controls": controls}
 
 
@@ -484,7 +544,7 @@ def report_node(state: AuditState) -> AuditState:
         target=state.get("target") or ", ".join(t.name for t in state["systems"]), findings=findings, assets=assets, cves=cves, plan=state["plan"], edits=state["edits"],
         rejected=state.get("rejected", []), gaps=state.get("gaps", []), warnings=warnings, summary=summary, mosca=mosca,
         model=model, n_files=len(state["files"]), calls=calls, top=state.get("top", 20),
-        branch=state["branch"], pr_url=state["pr_url"], tests=state["tests"], controls=state["controls"], team=_final_team(state), profile=state["profile"],
+        branch=state["branch"], pr_url=state["pr_url"], tests=state["tests"], controls=state["controls"], known=state["known"], team=_final_team(state), profile=state["profile"],
         topology=state["topology"], snapshots=state["snapshots"])
     return {**extra, "summary": summary, "report": report}
 
@@ -495,6 +555,7 @@ def build_swarm():
         .add_node("recon", recon)
         .add_node("rules", rules_node)
         .add_node("infrastructure", infrastructure_node)
+        .add_node("intelligence", intelligence_node)
         .add_node("make_plan", plan_node)
         .add_node("dependencies", dependencies_node)
         .add_node("specialist", specialist_node)
@@ -508,7 +569,8 @@ def build_swarm():
         .add_edge(START, "recon")
         .add_edge("recon", "rules")
         .add_edge("recon", "infrastructure")
-        .add_edge(["rules", "infrastructure"], "make_plan")
+        .add_edge("recon", "intelligence")
+        .add_edge(["rules", "infrastructure", "intelligence"], "make_plan")
         .add_conditional_edges("make_plan", dispatch, ["dependencies", "specialist"])
         .add_edge("dependencies", "consolidate")
         .add_edge("specialist", "consolidate")

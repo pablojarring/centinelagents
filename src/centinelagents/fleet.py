@@ -23,7 +23,7 @@ from pathlib import Path
 
 import yaml
 
-from . import __version__
+from . import __version__, deps, feed
 from .report import _md_escape, count
 from .swarm.access import AccessError, parse_target
 from .swarm.catalog import ALGORITHMS
@@ -203,6 +203,18 @@ def _read(path: Path) -> dict:
         return {}
 
 
+def _news(source: Path, folder: Path, offline: bool) -> bool:
+    """The code has not changed, but maybe what is known about its packages has."""
+    before: dict[str, set[str]] = {}
+    quiet = set()  # known, and not exploited the last time
+    for d in _read(folder / "findings.json").get("dependencies", []):
+        names = {d["cve"], *d.get("aliases", [])}
+        before.setdefault(d["package"].lower(), set()).update(names)
+        quiet |= set() if d["in_kev"] else names
+    found = feed.check(deps.read(source)[0], offline=offline).findings
+    return any(not before.get(f.package.lower(), set()) & {f.cve, *f.aliases} for f in found) or bool(quiet and quiet & feed.exploited(offline=offline)[0].keys())
+
+
 def _collect(o: Outcome, folder: Path) -> Outcome:
     data = _read(folder / "findings.json")
     o.findings = [f for f in data.get("findings", []) if not f["in_test"]]
@@ -240,7 +252,7 @@ def _one(t: Target, root: Path, *, agent: bool, resume: bool, force: bool, max_a
         elif t.source:
             source, commit = Path(t.source), _commit(Path(t.source))
         fresh = time.time() - record.get("finished", 0) < max_age_days * 86400
-        if not force and commit and not t.systems and fresh and (record.get("status"), record.get("commit"), record.get("settings")) == ("done", commit, settings):
+        if not force and commit and not t.systems and fresh and (record.get("status"), record.get("commit"), record.get("settings")) == ("done", commit, settings) and not _news(source, folder, t.offline):
             shutil.rmtree(checkout, ignore_errors=True)
             return _collect(Outcome(t, "unchanged", commit=commit, new=0, gone=0), folder)
         before = set(record.get("ids", [])) if "ids" in record else None
@@ -253,7 +265,7 @@ def _one(t: Target, root: Path, *, agent: bool, resume: bool, force: bool, max_a
             new_record["status"] = "pending"
         elif proc.returncode == 0:
             out = _collect(Outcome(t, "done", commit=commit, seconds=seconds), folder)
-            ids = {f["id"] for f in out.findings}
+            ids = {f["id"] for f in out.findings} | {f"{d['cve']} {d['package']} {d['installed_version']} {d['target']}" for d in out.dependencies}
             if before is not None:
                 out.new, out.gone = len(ids - before), len(before - ids)
             new_record |= {"status": "done", "ids": sorted(ids), "finished": time.time(), "new": out.new, "gone": out.gone}

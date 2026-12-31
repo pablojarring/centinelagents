@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 
+from ..feed import Check
 from ..models import Finding
 from ..report import _md_escape, count
 from . import network
@@ -49,6 +50,10 @@ def default_summary(findings: list[CodeFinding], assets: list[CodeFinding], cves
         text += f" Uses of public-key cryptography that are already resistant: {good} of {total}."
     if cves:
         text += f" The dependencies add {count(len(cves), 'known vulnerability', 'known vulnerabilities')}."
+        if bad := sorted({c.package for c in cves if c.malicious}):
+            text += f" Remove now, because they are malicious packages: {', '.join(bad)}."
+        if used := sum(c.in_kev for c in cves):
+            text += f" Attackers are already exploiting {used} of them."
     if p1:
         text += f" Fix first: {p1[0].title} in `{p1[0].file}:{p1[0].line}`."
     return text
@@ -118,7 +123,7 @@ def build_audit_report(*, target: str, findings: list[CodeFinding], assets: list
                        plan: list[Wave], edits: list[Edit], rejected: list[Rejected], gaps: list[str], warnings: list[str],
                        summary: str, mosca: Mosca, model: str | None, n_files: int, calls: int, top: int,
                        branch: str | None, pr_url: str | None, tests: str | None, controls: list[ControlResult], team: TeamPlan,
-                       profile: Profile, topology: network.Topology, snapshots: list[Snapshot]) -> str:
+                       profile: Profile, topology: network.Topology, snapshots: list[Snapshot], known: Check) -> str:
     live = [f for f in findings if not f.in_test]
     tests_findings = [f for f in findings if f.in_test]
     by_priority = Counter(f.priority for f in live)
@@ -129,7 +134,8 @@ def build_audit_report(*, target: str, findings: list[CodeFinding], assets: list
         f"- **Target:** `{target}`",
         f"- **Date:** {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}",
         f"- **Engine:** deterministic rules{engine}",
-        f"- **Files analyzed:** {n_files}", "",
+        f"- **Files analyzed:** {n_files}",
+        *([f"- **Known vulnerabilities:** {count(known.packages, 'package')} compared with " + ", ".join(f"{s.name} ({s.updated or 'not available'})" for s in known.sources)] if known.sources else []), "",
         "## Executive summary", "", summary, "",
         "## Indicators", "",
         "| P1 | P2 | P3 | P4 | Retroactive risk | Resistant public key | Dependency CVEs | Changes ready |",
@@ -182,8 +188,10 @@ def build_audit_report(*, target: str, findings: list[CodeFinding], assets: list
         out += [f"| `{e.file}{f':{e.line}' if e.line else ''}` | {_md_escape(e.explanation)} | {e.risk.replace('_', ' ')} | {e.author} |" for e in edits] + [""]
 
     if cves:
-        out += ["## Dependency vulnerabilities", "", "| Priority | CVE | Package | Fix | In CISA KEV |", "|---|---|---|---|---|"]
-        out += [f"| {c.priority} | {c.cve} | {_code(c.package)} | {_md_escape(c.fixed_version or 'no fix')} | {'Yes' if c.in_kev else 'No'} |" for c in cves[:top]]
+        out += ["## Dependency vulnerabilities", "", "| Priority | Vulnerability | Package | Installed | Fix | Published | Being exploited |", "|---|---|---|---|---|---|---|"]
+        out += [f"| {c.priority} | {c.cve} | {_code(c.package)} | {_md_escape(c.installed_version)} | {'remove it' if c.malicious else _md_escape(c.fixed_version or 'no fix')} | {c.published or '—'} | {'Yes' if c.in_kev else 'No'} |" for c in cves[:top]]
+        out += [""] + _more(len(cves), top)
+        out += [x for c in cves if c.malicious for x in ("", f"**{_md_escape(c.package)} is a malicious package.** {_md_escape(c.remediation)}")]
         out += ["", "Details and automatic fix: `centinel scan`.", ""]
 
     used = [f for f in assets if f.crypto and not f.in_test]

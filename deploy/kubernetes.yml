@@ -2,8 +2,10 @@
 # - build the Dockerfile of this repository, push it to your registry and put its digest below
 # - create the secret `centinel-git` with the read-only credentials: `gitconfig` and `git-credentials`
 # - create the secret `centinel-model` with the `api-key` of your model
-# - create the config map `centinel-inventory` from your inventory.yml, with `offline: true` in its defaults
-# - allow, in the network policy, only the addresses of your git server and your model
+# - create the config map `centinel-inventory` from your inventory.yml
+# - publish in your network a copy of the vulnerability lists, refreshed every day, and put its addresses below.
+#   Without one, set `offline: true` in the defaults of the inventory: packages will not be checked, and the report will say so
+# - allow, in the network policy, only the addresses of your git server, your model and that copy
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -52,6 +54,8 @@ spec:
             cidr: 10.0.0.10/32   # git server
         - ipBlock:
             cidr: 10.0.0.20/32   # model
+        - ipBlock:
+            cidr: 10.0.0.30/32   # copy of the vulnerability lists
       ports:
         - { protocol: TCP, port: 443 }
 ---
@@ -85,6 +89,9 @@ spec:
                 - { name: CENTINEL_MODEL, value: "openai:your-model" }
                 - { name: CENTINEL_BASE_URL, value: "https://llm.example.com/v1" }
                 - { name: CENTINEL_PRIVATE_ONLY, value: "1" }
+                - { name: CENTINEL_OSV_URL, value: "https://mirror.example.com/osv" }
+                - { name: CENTINEL_KEV_URL, value: "https://mirror.example.com/known_exploited_vulnerabilities.json" }
+                - { name: CENTINEL_CACHE, value: /results/.cache }
                 - { name: GIT_CONFIG_GLOBAL, value: /git/gitconfig }
                 - name: OPENAI_API_KEY
                   valueFrom:

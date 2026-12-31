@@ -1,4 +1,4 @@
-"""Command-line interface: `centinel audit`, `inspect`, `fleet`, `scan`, `plan`, `model`, `access` and `pqc-kit`."""
+"""Command-line interface: `centinel audit`, `inspect`, `fleet`, `scan`, `feed`, `plan`, `model`, `access` and `pqc-kit`."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def scan(
     target: str = typer.Argument(..., help="Path to a repository or name of a Docker image."),
     image: bool = typer.Option(False, "--image", help="Treat the target as a Docker image."),
     from_json: Optional[Path] = typer.Option(None, "--from-json", help="Use an existing Trivy JSON report."),
-    offline: bool = typer.Option(False, "--offline", help="Do not query CISA KEV or EPSS."),
+    offline: bool = typer.Option(False, "--offline", help="Do not go to the network for vulnerabilities: use the last lists downloaded."),
     top: int = typer.Option(10, "--top", min=1, help="Number of findings to detail."),
     out: Path = typer.Option(Path("reports/report.md"), "--out", help="Path of the Markdown report."),
     fix: bool = typer.Option(False, "--fix", help="Apply fixes on a new branch with a commit."),
@@ -88,7 +88,7 @@ _CRQC = typer.Option(2035, "--crqc-year", help="Year in which you assume a quant
 _TOP = typer.Option(20, "--top", min=1, help="Number of findings to detail in the report.")
 _MAX_LLM = typer.Option(60, "--max-llm", min=0, help="Maximum number of LLM calls (0 disables it). The team adapts to the project within this limit.")
 _CONCURRENCY = typer.Option(None, "--concurrency", min=1, help="Agents in parallel (default 10).")
-_OFFLINE = typer.Option(False, "--offline", help="Do not query CISA KEV or EPSS.")
+_OFFLINE = typer.Option(False, "--offline", help="Do not go to the network for vulnerabilities: use the last lists downloaded.")
 _SUDO = typer.Option(False, "--sudo", help="Use `sudo -n` for the few commands that need it (see `centinel access`).")
 _CONNECT = typer.Option(False, "--connect", help="Also connect to the open ports of the machines you name, to see what is reachable and its TLS.")
 _FAIL_ON = typer.Option("P1", "--fail-on", help="Exit with code 1 from this priority up (P1-P4, or 'never').")
@@ -269,6 +269,55 @@ def model() -> None:
     if works is None:
         raise typer.Exit(code=2)
     typer.echo(f"It answers correctly with {works} output." + (" Set CENTINEL_OUTPUT=text." if works != config.output and works == "text" else ""))
+
+
+@app.command("feed")
+def feed_command(
+    target: Optional[Path] = typer.Argument(None, exists=True, file_okay=False, help="Folder of a repository, to see only what affects its packages."),
+    days: int = typer.Option(90, "--days", min=1, help="Without a folder: how far back to look at what is being exploited."),
+    offline: bool = _OFFLINE, fail_on: str = _FAIL_ON,
+    as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
+) -> None:
+    """Shows what is being attacked today, or which packages of a project are vulnerable. Does not call any model or read the code."""
+    from . import deps, feed
+    from .enrich import enrich
+    from .remediation import remediate_all
+    from .scoring import score_all
+    from .swarm.quantum import PRIORITY_ORDER
+
+    if fail_on not in {*PRIORITY_ORDER, "never"}:
+        raise typer.BadParameter("use P1, P2, P3, P4 or 'never'", param_hint="--fail-on")
+    if target is None:
+        kev, status = feed.exploited(offline=offline)
+        if not kev:
+            typer.secho(f"CISA KEV is not available ({status.problem}).", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=2)
+        found = feed.trends(kev, days, 15)
+        if as_json:
+            typer.echo(json.dumps({"updated": status.updated, "days": days, "weaknesses": [{"cwe": c, "times": n, "example": e} for c, n, e in found]}, ensure_ascii=False, indent=2))
+            return
+        typer.echo(f"What attackers started to exploit in the last {days} days (CISA KEV, {status.updated}, {len(kev):,} in total):")
+        for cwe, times, example in found:
+            typer.echo(f"{times:4}  {cwe:9} {example}")
+        return
+    packages, gaps = deps.read(target)
+    known = feed.check(packages, offline=offline)
+    found, warnings = enrich(known.findings, offline=offline)
+    found = remediate_all(score_all(found))
+    if as_json:
+        typer.echo(json.dumps({"packages": known.packages, "sources": [vars(s) for s in known.sources], "vulnerabilities": [f.model_dump() for f in found], "gaps": gaps + known.gaps + warnings}, ensure_ascii=False, indent=2))
+    else:
+        typer.echo(f"{count(known.packages, 'package')} compared with " + (", ".join(f"{s.name} ({s.updated or 'not available'})" for s in known.sources) or "nothing: no lock files were found")
+                   + f": {count(len(found), 'known vulnerability', 'known vulnerabilities')}.")
+        for f in found:
+            what = "MALICIOUS PACKAGE, remove it" if f.malicious else f"fixed in {f.fixed_version}" if f.fixed_version else "no fix yet"
+            typer.echo(f"{f.priority}  {f.package} {f.installed_version}  {f.cve}  {what}{'  BEING EXPLOITED' if f.in_kev else ''}\n    {f.title}")
+        for w in gaps + known.gaps + warnings:
+            typer.secho(f"Warning: {w}", fg=typer.colors.YELLOW, err=True)
+    if any(not s.updated for s in known.sources):  # something that could not be checked is not a clean result
+        raise typer.Exit(code=2)
+    if fail_on != "never" and any(PRIORITY_ORDER[f.priority] <= PRIORITY_ORDER[fail_on] for f in found):
+        raise typer.Exit(code=1)
 
 
 @app.command()

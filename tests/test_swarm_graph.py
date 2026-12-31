@@ -309,4 +309,4 @@ def test_includes_dependency_cves(repo):
     state = swarm.audit(repo, trivy_json=str(fixture), offline=True)
     assert {c.cve for c in state["cves"]} >= {"CVE-2021-44228"} and "CVE-2021-44228" in state["report"]
     broken = swarm.audit(repo, trivy_json=str(repo / "vault.py"))
-    assert broken["cves"] == [] and any("Dependencies were not analyzed" in g for g in broken["gaps"])
+    assert broken["cves"] == [] and any("Trivy could not analyze the project" in g for g in broken["gaps"])

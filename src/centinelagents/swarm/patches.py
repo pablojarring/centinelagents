@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import difflib
 import json
+import keyword
 import re
 import shutil
 import subprocess
@@ -66,12 +67,62 @@ _LINE_FIXES: list[tuple[str, str, str, str, str]] = [
 ]
 
 
+def _pass_as_data(sf: SourceFile, line: int) -> tuple[str, str] | None:
+    """render_template_string("Hello " + name) -> render_template_string("Hello {{ name }}", name=name)
+
+    Only when each piece can be told apart with certainty; anything else is left for the fixer or for a person."""
+    try:
+        calls = [n for n in ast.walk(ast.parse(sf.text)) if isinstance(n, ast.Call) and n.lineno == line and n.args
+                 and ast.unparse(n.func).split(".")[-1] == "render_template_string"]
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if len(calls) != 1 or any(k.arg is None for k in calls[0].keywords) or len(calls[0].args) > 1:
+        return None
+    call, first = calls[0], calls[0].args[0]
+    pieces: list[ast.expr] = []
+
+    def split(node: ast.expr) -> bool:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return split(node.left) and split(node.right)
+        if isinstance(node, ast.JoinedStr):
+            return all(split(v) for v in node.values)
+        if isinstance(node, ast.FormattedValue):
+            pieces.append(node.value)
+            return node.conversion == -1 and node.format_spec is None
+        pieces.append(node)
+        return isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)) or isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+    if not split(first) or not any(isinstance(p, ast.Constant) for p in pieces):
+        return None
+    given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+    template, extra = "", {}
+    for p in pieces:
+        if isinstance(p, ast.Constant):
+            template += p.value
+            continue
+        value = ast.unparse(p)
+        base = p.id if isinstance(p, ast.Name) else next((a.value for a in getattr(p, "args", []) if isinstance(a, ast.Constant) and isinstance(a.value, str) and a.value.isidentifier()), "value")
+        name = next(n for n in (base, *(f"{base}_{i}" for i in range(2, 50))) if {**given, **extra}.get(n, value) == value and not keyword.iskeyword(n))
+        extra[name] = value
+        template += "{{ " + name + " }}"
+    old = ast.get_source_segment(sf.text, call)
+    text = json.dumps(template, ensure_ascii=False) if "'" in template or '"' not in template else repr(template)
+    arguments = [text, *(f"{k}={v}" for k, v in {**given, **extra}.items())]
+    return (old, f"{ast.unparse(call.func)}({', '.join(arguments)})") if old and ast.literal_eval(text) == template else None
+
+
 def rule_edits(findings: list[CodeFinding], files: dict[str, SourceFile]) -> list[Edit]:
     """Mechanical, single-line fixes, for cases where the change is unambiguous."""
     edits: list[Edit] = []
     touched: set[tuple[str, int]] = set()
     for f in findings:
         if f.source != "rule" or f.in_test or f.scope == "system" or (f.file, f.line) in touched:
+            continue
+        if f.rule == "INJ-TEMPLATE":
+            if files[f.file].lang == "python" and (change := _pass_as_data(files[f.file], f.line)):
+                edits.append(Edit(finding_id=f.id, file=f.file, old=change[0], new=change[1], risk="needs_testing",
+                                  explanation="The template stays fixed and the value is passed as data, so the engine shows it instead of running it. Flask also escapes its HTML."))
+                touched.add((f.file, f.line))
             continue
         lines = files[f.file].text.split("\n")
         depth = len(lines[f.line - 1]) - len(lines[f.line - 1].lstrip())

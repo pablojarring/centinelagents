@@ -12,6 +12,9 @@ def _first_fix(fixed: str) -> str:
 
 
 def suggest_fix(f: Finding) -> str:
+    if f.malicious:
+        return (f"Remove {f.package} {f.installed_version} now and treat every machine that installed it as compromised: change the passwords, "
+                "tokens and keys that were on it, and check what it did.")
     if not f.has_fix:
         return "No fixed version yet: mitigate (isolate the component, restrict exposure) and monitor the vendor's advisory."
     v = _first_fix(f.fixed_version or "")

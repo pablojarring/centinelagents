@@ -6,7 +6,7 @@ It works with the coding agent you already use (Claude Code, Codex), with an API
 
 > Status: in development. The detection quality has not been measured yet against other tools. Read [what it cannot do](#limits) before relying on it.
 
-- [The idea](#the-idea) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Choosing the model](#choosing-the-model) · [Many systems at once](#many-systems-at-once) · [Servers and networks](#servers-containers-and-networks) · [Post-quantum](#post-quantum-migration) · [What you can rely on](#what-you-can-rely-on) · [Limits](#limits)
+- [The idea](#the-idea) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Always up to date](#always-up-to-date) · [Choosing the model](#choosing-the-model) · [Many systems at once](#many-systems-at-once) · [Servers and networks](#servers-containers-and-networks) · [Post-quantum](#post-quantum-migration) · [What you can rely on](#what-you-can-rely-on) · [Limits](#limits)
 
 ## The idea
 
@@ -26,6 +26,7 @@ The approach is to **join both worlds and trust neither**:
 | **A fix has to prove itself** | Each change is analyzed again. If the problem is still there, or there is a new one, it is rejected |
 | **"I don't know" is an answer** | For each control the report says if it fails, if it holds *with proof*, or if nobody could tell. It never says that a system is secure |
 | **The team fits the job** | A small library gets a few agents and one pass. A large system gets more, with several waves and votes |
+| **What is known today, not what the model remembers** | A model only knows what was published before its training. The lists of vulnerabilities are updated before each audit |
 | **The code gives no orders** | What it reads is data. It is never run, unless you ask for its tests with `--test-cmd`, and the secrets that are detected are removed before any model sees them |
 
 ## Quick start
@@ -33,6 +34,7 @@ The approach is to **join both worlds and trust neither**:
 ```bash
 uv tool install git+https://github.com/pablojarring/centinelagents    # or: pipx install, with the same address
 centinel audit ./my-project                                            # rules only: free, and no code leaves your machine
+centinel feed ./my-project                                             # seconds: do today's known vulnerabilities affect it?
 ```
 
 The report is in `reports/audit/report.md`. To add the reasoning of a model, [use your coding agent](#with-claude-code-or-codex-without-an-api-key) or [configure one](#choosing-the-model).
@@ -42,6 +44,7 @@ The report is in `reports/audit/report.md`. To add the reasoning of a model, [us
 | `centinel audit` | Audits the code and infrastructure of a project, and suggests changes |
 | `centinel inspect` | Reviews live Linux servers and Docker containers, and the network between them, without changing anything |
 | `centinel fleet` | Audits many repositories and systems and joins the results |
+| `centinel feed` | Says which packages of a project have known vulnerabilities or are malicious, and what attackers are exploiting now |
 | `centinel plan` | Shows the team a project would get and how many calls it would take, without making any |
 | `centinel model` | Shows where your code would be sent and checks that the model works, without sending any code |
 | `centinel access` | Lists every command that can be run on a server, and the minimum `sudo` permissions |
@@ -52,7 +55,7 @@ The report is in `reports/audit/report.md`. To add the reasoning of a model, [us
 
 An audit goes through seven stages. The ones in the middle use the model; the rest is ordinary code.
 
-1. **Look.** It reads the project without running it, removes the secrets, and builds a map: components, entry points, containers, networks and what each one can reach.
+1. **Look.** It updates [what is known today](#always-up-to-date), reads the project without running it, removes the secrets, and builds a map: components, entry points, containers, networks and what each one can reach.
 2. **Apply the rules.** For Python it follows data through the syntax tree. For the other languages and the infrastructure it uses patterns.
 3. **Build the team.** It measures the project and decides how many agents it needs, which specialties, and how many times they will go over it.
 4. **Investigate.** Specialists read the riskiest parts. Investigators take a question ("does every operation check who owns the object?") and follow it from file to file until they can prove an answer.
@@ -63,17 +66,19 @@ An audit goes through seven stages. The ones in the middle use the model; the re
 ### The swarm
 
 ```
-recon ─┬─ rules ──────────┬─ plan ─┬─ dependencies ───┬─ consolidate ─┬─ skeptic × N ─ prioritize ─ fixer × N ─ validate ─ write_report
+recon ─┬─ intelligence ───┐
+       ├─ rules ──────────┼─ plan ─┬─ dependencies ───┬─ consolidate ─┬─ skeptic × N ─ prioritize ─ fixer × N ─ validate ─ write_report
        └─ infrastructure ─┘        └─ specialist × N ─┘       ▲       └─ investigator × N ─┐
                                                               └────────────────────────────┘
 ```
 
 | Agent | Job |
 |---|---|
+| **Intelligence** | Updates the public lists of vulnerabilities, compares them with the packages of the project, and tells the others what is being attacked now |
 | **Rules** | Deterministic base. Analyzes Python through its syntax tree, and JavaScript/TypeScript, Java, Kotlin, Go, Rust, C#, PHP, Ruby, C/C++, nginx, HAProxy, SSH, Docker and GitHub Actions through patterns |
 | **Network analyst** | Joins Compose, Kubernetes, Terraform and the live systems in a single model, and calculates the paths from outside to what matters |
 | **Planner** | Measures the project and builds the team (see below) |
-| **Dependencies** | Reuses `centinel scan` (Trivy, CISA KEV, EPSS) |
+| **Dependencies** | Orders the vulnerable packages by real risk. If [Trivy](https://trivy.dev) is installed, it also adds container images and their system packages |
 | **Specialists** (LLM) | Cryptography, injection, configuration, business logic, AI applications and privacy, in parallel. Only the ones the code needs |
 | **Investigators** (LLM) | Each one receives some controls and follows them between files: lists, reads and searches in a read-only copy until it can prove an answer |
 | **Skeptics** (LLM) | Try to refute each finding with its context. In large projects, three vote on each serious one |
@@ -81,6 +86,36 @@ recon ─┬─ rules ──────────┬─ plan ─┬─ depend
 | **Validator** | Analyzes each change again and rejects the ones that do not fix the problem, break the syntax or introduce another problem |
 
 Without an LLM configured, the rules, the dependencies, the plan and the mechanical fixes still work. With an LLM you also get logic and authorization flaws, which no rule can see.
+
+### Always up to date
+
+Before each audit, Centinel downloads what changed since the last time from two public sources:
+
+| Source | What it gives |
+|---|---|
+| [OSV](https://osv.dev), from Google | Vulnerabilities and malicious packages of PyPI, npm, Go, Maven, crates.io, Packagist, RubyGems, NuGet and GitHub Actions. It includes the advisories of GitHub, PyPA, Go and Rust |
+| [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), from the United States government | Vulnerabilities that are being used in real attacks |
+
+- **It is used twice.** The exact versions in your lock files are compared with the lists. And the agents that read your code are told which weaknesses are being exploited and what was just published about the packages you use, so they look for the same mistake in *your* code. For a serious one, an investigator checks if your code really uses the vulnerable part.
+- **Your list of packages stays with you.** The whole list of vulnerabilities is downloaded and compared on your machine. One thing does go out: the CVE numbers that were found, without package or project names, are sent to [FIRST](https://www.first.org/epss/) to ask how likely each one is to be exploited. `--offline` avoids it.
+- **It is fast.** The first time it downloads the list of each ecosystem (from less than 1 MB to 226 MB, npm). Then only the changes, at most once per hour: about 270 records and two seconds for three days of npm.
+- **It says how old its data is.** The report has the date of each list. Without network it uses the last copy and warns you, and a list that could never be downloaded is reported as not checked, not as clean.
+- **New vulnerabilities reopen old reviews.** `centinel fleet` reviews a project again, even without changes in its code, when something new affects its packages.
+
+We compared it with [Google's own scanner](https://github.com/google/osv-scanner) on the dependency files of 16 open-source projects, with 7,116 packages. Of the 2,709 records that Google's finds, Centinel found all except 7, which belong to local packages of those projects that it leaves out on purpose.
+
+In a network without internet, serve a copy of both sources and set `CENTINEL_OSV_URL` and `CENTINEL_KEV_URL`.
+
+### Example: template injection
+
+A page greets you by name. Someone writes `{{7*7}}` as their name, and the page answers "Hello 49": the server ran it. With other text, that becomes control of the server.
+
+```python
+render_template_string("<h1>Hello " + name + "</h1>")              # P1: the name becomes part of the program
+render_template_string("<h1>Hello {{ name }}</h1>", name=name)     # Centinel's patch: the name is only data
+```
+
+Centinel detects it in Python (Jinja2, Mako), JavaScript (EJS, Nunjucks, Pug, Handlebars), PHP (Twig, Blade, Smarty), Ruby (ERB), Java (FreeMarker, Velocity, SpEL), Go and C#. For the most common form in Flask it also writes the patch. We ran that application before and after: the calculation and the system command that worked before are shown as plain text.
 
 ### A team the size of the project
 
@@ -209,7 +244,7 @@ centinel fleet inventory.yml                        # results in reports/fleet/
 
 `fleet.md` answers what a single report cannot: which systems are worst, which problems are repeated and are worth solving once, what is new since the last time, **in which order to migrate to post-quantum cryptography**, and which systems could not be reviewed. `cbom.json` is the cryptographic inventory of the whole organization.
 
-What has not changed since the last review is not reviewed again for a week. It exits with code 2 if any target could not be reviewed. The downloaded code is deleted at the end; the reports are not, and they describe your weaknesses, so protect that folder.
+What has not changed since the last review is not reviewed again for a week, unless a new vulnerability affects its packages. It exits with code 2 if any target could not be reviewed. The downloaded code is deleted at the end; the reports are not, and they describe your weaknesses, so protect that folder.
 
 ### Where to run it
 
@@ -345,11 +380,13 @@ Outside Python the rules are patterns and do not follow data across functions; v
 
 **What still needs a person:** this automates a large part of a security review, not the job of whoever is responsible for it. It does not attack the system to confirm that something is exploitable, does not monitor or respond to incidents, does not see phishing, physical access or processes, does not know what the business can tolerate, and does not decide which risks are accepted. It is a photograph of one moment: run it periodically.
 
+**About dependencies:** it needs exact versions, from lock files, `requirements.txt` with `==` or `pom.xml`. What has no exact version is counted and reported as not compared. The lists only contain what someone has already published.
+
 ## Dependency triage
 
 This is what `centinel scan` does:
 
-1. **Scans**: runs Trivy on a repository or a Docker image.
+1. **Scans**: compares the packages of a repository with [the public lists](#always-up-to-date). Docker images need Trivy.
 2. **Enriches**: cross-checks each CVE with public sources: CVSS severity, the CISA KEV catalog (actively exploited vulnerabilities) and the EPSS exploitation probability.
 3. **Prioritizes**: an agent evaluates the context (is the vulnerable package really used? is it exposed?) and sorts the findings by real risk, explaining its reasoning.
 4. **Fixes**: an agent proposes the patch (update the dependency, change the base image) and can open a pull request.
@@ -362,7 +399,7 @@ The flow is a [LangGraph](https://www.langchain.com/langgraph) graph:
 ```
  repo / image
       │
-  [scan] ── Trivy
+  [scan] ── OSV, and Trivy for images
       │  normalized findings without duplicates
   [enrich] ── CISA KEV, FIRST EPSS
       │
@@ -398,7 +435,7 @@ centinel scan ./my-project
 # Docker image
 centinel scan python:3.9-slim --image
 
-# Existing Trivy report, without querying external sources
+# Existing Trivy report, without using the network
 centinel scan demo --from-json tests/fixtures/trivy_sample.json --offline --top 5
 ```
 
@@ -412,7 +449,7 @@ centinel scan ./my-project --fix
 centinel scan ./my-project --open-pr
 ```
 
-The remediation agent updates `requirements*.txt`, `package.json` and `pom.xml`, always to the highest fixed version that the package's CVEs call for. It works on a new branch, does not touch files with uncommitted changes, never force-pushes, and lists whatever needs manual review (operating system packages, transitive dependencies or versions defined through Maven properties). The PR includes the table of fixed CVEs, their priority and whether they are in CISA KEV.
+The remediation agent updates `requirements*.txt`, `package.json` and `pom.xml`, always to the highest fixed version that the package's CVEs call for. For npm lock files it tells you the command instead, because only npm can write them. It works on a new branch, does not touch files with uncommitted changes, never force-pushes, and lists whatever needs manual review (operating system packages, transitive dependencies or versions defined through Maven properties). The PR includes the table of fixed CVEs, their priority and whether they are in CISA KEV.
 
 The report is saved to `reports/report.md`. The command exits with code 1 if there are P1 findings, so it can be used as a gate in a CI/CD pipeline.
 
@@ -432,12 +469,12 @@ pip install -e ".[anthropic,openai,pqc,dev]"
 pytest -q
 ```
 
-For dependency CVEs you need [Trivy](https://trivy.dev) (or an existing report, with `--from-json` in `scan` and `--trivy-json` in `audit`). The rest does not require it. The model is configured with the variables in [`.env.example`](.env.example).
+For container images you need [Trivy](https://trivy.dev) (or an existing report, with `--from-json` in `scan` and `--trivy-json` in `audit`). The rest does not require it. The tests do not use the network. The model is configured with the variables in [`.env.example`](.env.example).
 
 **Pending:**
 
 - [ ] Comparison with a model, against other agents, on code with known vulnerabilities
-- [ ] Reachability analysis: does the code really use the vulnerable function?
+- [ ] Reachability analysis without a model: does the code really use the vulnerable function?
 - [ ] Cloud accounts (AWS, GCP, Azure) and live Kubernetes clusters
 - [ ] Post-quantum kit for Go, Java and Node
 - [ ] Semgrep rules as an additional source

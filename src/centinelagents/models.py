@@ -19,6 +19,8 @@ class Finding(BaseModel):
     title: str = ""
     target: str = ""
     pkg_type: str = ""
+    aliases: list[str] = Field(default_factory=list)  # other names of the same vulnerability
+    published: str = ""
 
     # Enrichment
     in_kev: bool = False
@@ -37,6 +39,11 @@ class Finding(BaseModel):
     @property
     def key(self) -> str:
         return f"{self.cve}|{self.package}|{self.installed_version}|{self.target}"
+
+    @property
+    def malicious(self) -> bool:
+        """The package itself is the attack (OpenSSF identifiers)."""
+        return self.cve.startswith("MAL-")
 
     @property
     def has_fix(self) -> bool:

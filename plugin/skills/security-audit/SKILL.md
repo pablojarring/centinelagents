@@ -35,7 +35,7 @@ centinel audit PATH --agent --fail-on never
 - **Exit code 3** means that it has not finished: it lists the task files. Read each one, write the JSON answer where the file says, and then run the command it prints at the end, with `--continue`. Repeat until it finishes. A normal audit takes several rounds.
 - **Exit code 0** means that it finished.
 
-If there is no network access, add `--offline`. Leave out `--continue` only to start again from zero.
+Each audit first downloads what changed in the public lists of vulnerabilities, so it always works with today's. If there is no network access, add `--offline`: it uses the last copy and the report says its date. Leave out `--continue` only to start again from zero.
 
 ### How to answer
 
@@ -56,6 +56,15 @@ Read `report.md` in the results folder (`reports/audit/` by default) and tell th
 3. What was not reviewed. Never say that the project is secure.
 
 `changes.patch` has the fixes that passed the checks. Offer to apply it, and apply it only if the user agrees; then run the project's tests. Do not use `--fix`, `--open-pr` or `--test-cmd` unless the user asks for them.
+
+## Is anything new?
+
+```bash
+centinel feed PATH      # which packages of the project have known vulnerabilities, or are malicious
+centinel feed           # what attackers started to exploit in the last 90 days
+```
+
+It takes seconds and no tasks, so it is the right answer to "does the new vulnerability in X affect us?". Exit code 1 means that something urgent affects the project, and 2 that a list could not be downloaded, so that part is unknown, not clean. Use it instead of what you remember: your knowledge has a cut-off date.
 
 ## Several projects
 

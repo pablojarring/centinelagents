@@ -34,6 +34,7 @@ class HostLLM:
 
     def __init__(self, folder: Path, *, resume: bool = False):
         self.tasks, self.answers = folder / "tasks", folder / "answers"
+        self.folder, self.resume = folder, resume
         self.pending: dict[str, str] = {}  # task file -> problem with the previous answer, if any
         self._lock = Lock()
         for d in (folder, self.tasks, self.answers):
@@ -46,6 +47,15 @@ class HostLLM:
 
     def with_structured_output(self, schema: type[BaseModel], method: str = "") -> _Question:
         return _Question(self, schema)
+
+    def remember(self, name: str, value: str) -> str:
+        """What was used in the first step stays until the end: if the tasks changed halfway, their answers would be lost."""
+        path = self.folder / name
+        if self.resume and path.is_file() and not path.is_symlink():
+            return path.read_text(encoding="utf-8")
+        path.unlink(missing_ok=True)
+        path.write_text(value, encoding="utf-8")
+        return value
 
     def ask(self, schema: type[BaseModel], messages: list[tuple[str, str]]) -> BaseModel:
         shape = json.dumps(schema.model_json_schema(), ensure_ascii=False)

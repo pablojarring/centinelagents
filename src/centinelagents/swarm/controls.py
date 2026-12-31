@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from ..models import Finding
 from .models import CodeFinding, SourceFile
 
 State = Literal["fails", "holds", "no failures found", "not assessed", "not applicable"]
@@ -86,7 +87,7 @@ CONTROLS = (
             ("NET-", "SRV-", "HST-FIREWALL", "HST-SSH"), ("CWE-668", "CWE-653", "CWE-284", "CWE-306"), ("infra", "live")),
     Control("injection", "Separation of code and data", 6, "integrity", "the data cannot become instructions, provided it travels as a parameter and not as text",
             "any user who sends data", "Is there a route from an external input to a query, command, path, URL or HTML that is not parameterized?",
-            ("INJ-", "CFG-GHA-INJ"), ("CWE-89", "CWE-78", "CWE-79", "CWE-94", "CWE-95", "CWE-22", "CWE-918", "CWE-502", "CWE-77", "CWE-611"), ("web", "sql", "command")),
+            ("INJ-", "CFG-GHA-INJ"), ("CWE-89", "CWE-78", "CWE-79", "CWE-94", "CWE-95", "CWE-1336", "CWE-22", "CWE-918", "CWE-502", "CWE-77", "CWE-611"), ("web", "sql", "command")),
     Control("access-control", "Access control on each object", 6, "authorization", "a user only touches what is theirs, provided it is checked on the server in each operation",
             "a legitimate user who changes an identifier", "Does each operation check that the object belongs to whoever asks, or does it trust the identifier it receives?",
             (), ("CWE-862", "CWE-863", "CWE-639", "CWE-285", "CWE-425", "CWE-287"), ("web",), False),
@@ -170,7 +171,7 @@ def control_of(f: CodeFinding) -> str | None:
     return next((c.id for c in CONTROLS if f.cwe and f.cwe in c.cwes), None)
 
 
-def scorecard(findings: list[CodeFinding], present: Iterable[str], assessments: list[Assessment]) -> list[ControlResult]:
+def scorecard(findings: list[CodeFinding], present: Iterable[str], assessments: list[Assessment], packages: list[Finding] = ()) -> list[ControlResult]:
     apply = {c.id for c in applicable(present)}
     out = []
     for c in CONTROLS:
@@ -184,6 +185,9 @@ def scorecard(findings: list[CodeFinding], present: Iterable[str], assessments: 
             top = min(serious, key=lambda f: (f.priority, -f.score)) if serious else None
             where = f"`{top.file}:{top.line}` {top.title}" if top else f"`{failed.file}:{failed.line}` {failed.reason}"
             out.append(ControlResult(control=c.id, state="fails", findings=len(serious) or 1, worst=top.priority if top else "", evidence=where))
+        elif c.id == "supply-chain" and (bad := sorted((p for p in packages if p.priority in {"P1", "P2"}), key=lambda p: p.priority)):
+            out.append(ControlResult(control=c.id, state="fails", findings=len(bad), worst=bad[0].priority,
+                                     evidence=f"`{bad[0].target}` installs {bad[0].package} {bad[0].installed_version}, which has {bad[0].cve}"))
         elif c.id not in apply:
             out.append(ControlResult(control=c.id, state="not applicable", evidence="nothing of this kind was found"))
         elif held and not any(a.verdict == "unclear" for a in opinions):

@@ -44,7 +44,9 @@ the direct calls to algorithms. Look for what they miss:
 - Repeated nonces, unauthenticated encryption, MAC comparisons that are not constant-time.""",
     AGENT_INJECTION: """You are a specialist in injection. Follow the data from where it enters (HTTP, queues, files, arguments)
 to where it is used: SQL and NoSQL, commands, templates, file paths, URLs the server visits (SSRF),
-deserialization and HTML. Report only flows in which the external data arrives without validation.""",
+deserialization and HTML. Report only flows in which the external data arrives without validation.
+In templates, tell apart the value from the template: a value passed as data is safe, but external text that becomes part of the
+template itself (joined to it, saved in the database and rendered later, or chosen by an administrator) runs on the server.""",
     AGENT_CONFIG: """You are a specialist in infrastructure security. Look for excessive permissions, services exposed without
 authentication, TLS that is misconfigured or unable to negotiate X25519MLKEM768, unpinned third-party images or actions that
 receive credentials, and workflows that run untrusted code with secrets.""",
@@ -66,6 +68,9 @@ WHEN: dict[str, set[str]] = {
     AGENT_LOGIC: {"web", "token", "password", "sql", "personal", "agent_tools"}, AGENT_AI: {"ai", "rag", "agent_tools"},
     AGENT_PRIVACY: {"personal", "decision"},
 }
+
+# The ones for which it matters what is being attacked now.
+_BRIEFED = {AGENT_INJECTION, AGENT_LOGIC, AGENT_CONFIG, AGENT_AI}
 
 INVESTIGATOR_PROMPT = """You are a security investigator. You receive some controls and have to find out if each one is met in this system.
 You work on a read-only copy: you can list files, read them, search for literal text and see the network topology. You cannot
@@ -236,9 +241,9 @@ def ground(item: LLMFinding, agent: str, files: dict[str, SourceFile]) -> CodeFi
     )
 
 
-def hunt(llm, shard: Shard, files: dict[str, SourceFile]) -> tuple[list[CodeFinding], list[Rejected]]:
+def hunt(llm, shard: Shard, files: dict[str, SourceFile], briefing: str = "") -> tuple[list[CodeFinding], list[Rejected]]:
     result: LLMFindings = structured(llm, LLMFindings).invoke([
-        ("system", SPECIALISTS[shard.agent] + "\n" + _COMMON),
+        ("system", SPECIALISTS[shard.agent] + "\n" + _COMMON + (briefing if shard.agent in _BRIEFED else "")),
         ("human", "\n\n".join(_numbered(p) for p in shard.pieces)),
     ])
     allowed = {p.path for p in shard.pieces}
@@ -322,11 +327,11 @@ def _verify(a, files: dict[str, SourceFile]) -> Assessment:
     return Assessment(control=a.control, verdict="unclear", reason=redact(a.reason)[:300])
 
 
-def investigate(llm, lead: Lead, files: dict[str, SourceFile], topology: Topology, steps: int,
+def investigate(llm, lead: Lead, files: dict[str, SourceFile], topology: Topology, steps: int, briefing: str = "",
                 ) -> tuple[list[CodeFinding], list[Rejected], list[Assessment], int]:
     """Look, think, look again. Ends when the investigator says so or when its steps run out."""
     questions = [f"- {c.id}: {c.title}. Guarantees that {c.guarantee}. Against {c.adversary}. {c.question}" for c in (BY_ID[i] for i in lead.controls)]
-    notes = ["Controls to assess:\n" + "\n".join(questions)]
+    notes = ["Controls to assess:\n" + "\n".join(questions)] if questions else []
     if lead.context:
         notes.append(lead.context)
     notes.append("Files to start with: " + json.dumps(list(lead.start), ensure_ascii=False))
@@ -342,7 +347,7 @@ def investigate(llm, lead: Lead, files: dict[str, SourceFile], topology: Topolog
         used += 1
         try:
             result: LLMStep = structured(llm, LLMStep).invoke([
-                ("system", INVESTIGATOR_PROMPT + "\n" + _COMMON),
+                ("system", INVESTIGATOR_PROMPT + "\n" + _COMMON + briefing),
                 ("human", "\n\n".join(notes) + (f"\n\nStep {step + 1} of {steps}." + (" It is the last: conclude now." if last else ""))),
             ])
         except Exception:

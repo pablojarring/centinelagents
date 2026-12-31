@@ -138,9 +138,14 @@ META: dict[str, RuleMeta] = {
         AGENT_INJECTION, "Insecure YAML loading", "CWE-502", "HIGH", 0.85,
         "The loader allows arbitrary objects to be instantiated from the document.",
         "Use yaml.safe_load."),
+    "INJ-TEMPLATE": RuleMeta(
+        AGENT_INJECTION, "Template built with dynamic text", "CWE-1336", "HIGH", 0.85,
+        "The template engine runs what is between its marks. If someone writes {{7*7}} and the page answers 49, the server is "
+        "running their text, and from there most engines let them reach the system and run commands.",
+        "Keep the template fixed and pass the value as data: render_template_string(\"Hello {{ name }}\", name=name)."),
     "INJ-HTML": RuleMeta(
-        AGENT_INJECTION, "HTML or template generated with dynamic text", "CWE-79", "MEDIUM", 0.6,
-        "Without escaping, it allows scripts to run in the browser or code in the template.",
+        AGENT_INJECTION, "HTML generated with dynamic text", "CWE-79", "MEDIUM", 0.6,
+        "Without escaping, it allows scripts to run in the browser of whoever opens the page.",
         "Use auto-escaping templates or textContent; sanitize if HTML is needed."),
     "INJ-PATH": RuleMeta(
         AGENT_INJECTION, "Archive extraction without path validation", "CWE-22", "MEDIUM", 0.6,
@@ -453,7 +458,21 @@ CRYPTO_RULES: list[tuple[str, str, str | None, Usage]] = [
 # --- Other rules: (rule, languages, pattern) ---
 _SQL_START = r"\s*(?i:select\s|insert\s+into|update\s|delete\s+from|drop\s|alter\s|create\s)"
 
+# Text joined with a value: "Hello " + name, name + "!", `Hello ${name}`
+_JOINED_JS = r"""(?:`[^`]*\$\{|['"][^'"\n]*['"]\s*\+|[a-zA-Z_$][\w$.]*\s*\+\s*['"`]|(?:req|request|ctx)\.(?:body|query|params)\b)"""
+_JOINED_JAVA = r"""(?:"[^"\n]*"\s*\+|[a-z]\w*\s*\+\s*"|String\.format\(|\w*[rR]equest\.getParameter\()"""
+_JOINED_PHP = r"""(?:\$_(?:GET|POST|REQUEST|COOKIE)\b|"[^"\n]*\$\w|['"][^'"\n]*['"]\s*\.\s*\$|\$\w+\s*\.\s*['"])"""
+_JOINED_RUBY = r"""(?:params\[|"[^"\n]*\#\{|['"][^'"\n]*['"]\s*\+)"""
+
 PATTERN_RULES: list[tuple[str, str, str]] = [
+    ("INJ-TEMPLATE", "javascript", r"(?:\b(?:ejs|pug|jade|eta|nunjucks|doT|dot|swig|[hH]andlebars|hbs|art)\.(?:render|renderString|renderAsync|compile|template)|(?<![\w$.])(?:_|lodash)\.template)\(\s*" + _JOINED_JS),
+    ("INJ-TEMPLATE", "php", r"->(?:createTemplate|renderString)\(\s*" + _JOINED_PHP + r"|\bBlade::(?:render|compileString)\(\s*" + _JOINED_PHP),
+    ("INJ-TEMPLATE", "php", r"""->(?:fetch|display)\(\s*(?:"(?:string|eval):[^"\n]*\$\w|['"](?:string|eval):[^'"\n]*['"]\s*\.)"""),
+    ("INJ-TEMPLATE", "ruby", r"(?:\b(?:ERB|Erubi::Engine|Erubis::Eruby|Haml::Engine)\.new\(\s*|\brender\s*\(?\s*inline:\s*)" + _JOINED_RUBY),
+    ("INJ-TEMPLATE", "java", r"\bnew\s+Template\([^;]*?new\s+StringReader\(\s*" + _JOINED_JAVA),
+    ("INJ-TEMPLATE", "java", r"(?i:\bvelocity\w*)\.evaluate\((?:[^,;]+,){3}\s*" + _JOINED_JAVA + r"|\.parseExpression\(\s*" + _JOINED_JAVA),
+    ("INJ-TEMPLATE", "go", r"""\btemplate\.(?:Must\(\s*template\.)?New\([^)\n]*\)(?:\.\w+\([^()\n]*\))*\.Parse\(\s*(?:["`][^"`]*["`]\s*\+|fmt\.Sprintf\(|[a-z]\w*\s*\+\s*["`]|r\.(?:FormValue|URL\.Query)\()"""),
+    ("INJ-TEMPLATE", "csharp", r"""\b(?:Razor\.RunCompile|Template\.Parse)\(\s*(?:\$@?"[^"\n]*\{|"[^"\n]*"\s*\+|[a-z]\w*\s*\+\s*")"""),
     ("CRY-TLS-VERIFY", "javascript", r"\brejectUnauthorized\s*:\s*false\b|NODE_TLS_REJECT_UNAUTHORIZED['\"]?\]?\s*=\s*['\"]?0"),
     ("CRY-TLS-VERIFY", "go", r"\bInsecureSkipVerify\s*:\s*true\b"),
     ("CRY-TLS-VERIFY", "java", r"\bALLOW_ALL_HOSTNAME_VERIFIER\b|\bNoopHostnameVerifier\b|\bTrustAllStrategy\b"),

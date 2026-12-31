@@ -29,7 +29,7 @@ def risk_score(f: Finding) -> float:
 
 
 def priority_for(score: float, f: Finding) -> str:
-    if f.in_kev or score >= 55:
+    if f.in_kev or f.malicious or score >= 55:
         return "P1"
     if score >= 40:
         return "P2"
@@ -40,6 +40,8 @@ def priority_for(score: float, f: Finding) -> str:
 
 def default_rationale(f: Finding) -> str:
     parts = []
+    if f.malicious:
+        parts.append("the package itself was published to attack whoever installs it")
     if f.in_kev:
         parts.append("it is in the CISA KEV catalog (actively exploited)")
         if f.kev_ransomware:
@@ -50,7 +52,8 @@ def default_rationale(f: Finding) -> str:
         parts.append(f"CVSS {f.cvss}")
     else:
         parts.append(f"{f.severity} severity")
-    parts.append("a fixed version is available" if f.has_fix else "there is no fixed version yet")
+    if not f.malicious:
+        parts.append("a fixed version is available" if f.has_fix else "there is no fixed version yet")
     return "Priority assigned because: " + ", ".join(parts) + "."
 
 

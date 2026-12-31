@@ -7,19 +7,22 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
+from . import deps, feed
 from .enrich import enrich
 from .fixer import FixError, apply_plan, open_pull_request, plan_fixes, pr_body
 from .llm import get_llm, structured, text_of
 from .models import AgentReviewBatch, Finding
 from .remediation import remediate_all
 from .report import build_report, count
-from .scanner import load_trivy_json, parse_trivy, run_trivy
+from .scanner import ScannerError, load_trivy_json, parse_trivy, run_trivy
 from .scoring import score_all
 
 VALID_PRIORITIES = {"P1", "P2", "P3", "P4"}
@@ -74,8 +77,16 @@ def _brief(f: Finding) -> dict[str, Any]:
 def scan_node(state: State) -> State:
     if state.get("from_json"):
         report = load_trivy_json(state["from_json"])
-    else:
+    elif state.get("image") or not Path(state["target"]).is_dir():
         report = run_trivy(state["target"], image=state.get("image", False))
+    else:
+        packages, gaps = deps.read(state["target"])
+        check = feed.check(packages, offline=state.get("offline", False))
+        try:
+            others = parse_trivy(run_trivy(state["target"])) if shutil.which("trivy") else []
+        except (ScannerError, ValueError, subprocess.TimeoutExpired) as exc:
+            others, gaps = [], [*gaps, f"Trivy failed: {exc}"]
+        return {"findings": feed.join(check.findings, others), "warnings": gaps + check.gaps}
     return {"findings": parse_trivy(report), "warnings": []}
 
 

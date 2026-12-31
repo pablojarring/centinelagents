@@ -104,6 +104,9 @@ _PROMPT_SECRET = re.compile(r"(?i)(?:^|_)(?:secret|passw(?:or)?d|api_?key|privat
 _ACTING_TOOL = re.compile(r"(?i)^(?:tool_)?(?:send|delete|remove|transfer|pay|refund|execute|exec|run|shell|write|update|drop|create|deploy)(?:_\w+)?$")
 _WEB = {"flask", "fastapi", "django", "starlette", "aiohttp", "tornado", "bottle", "http", "sanic", "quart"}
 _REQUEST = re.compile(r"(?i)^(?:request|req|body|payload|form|params|query|query_params|event)$")
+# Functions whose first argument is a template, not the name of a file.
+_TEMPLATES = {"flask.render_template_string", "quart.render_template_string", "jinja2.Template", "django.template.Template", "mako.template.Template",
+              "tornado.template.Template", "bottle.template", "bottle.SimpleTemplate", "chameleon.PageTemplate", "Cheetah.Template.Template"}
 _FETCH = {"urllib.request.urlopen"} | {f"{m}.{v}" for m in ("requests", "httpx") for v in ("get", "post", "put", "patch", "delete", "head")}
 _HTML = re.compile(r"(?i)<(?:html|body|div|p|h[1-6]|span|a|td|tr|li|script|img|form|input|b|i)\b[^>]*>?")
 
@@ -449,8 +452,10 @@ class _Visitor(ast.NodeVisitor):
                 self.add("INJ-YAML", node, severity="MEDIUM" if "FullLoader" in name else None)
         elif full in {"yaml.unsafe_load", "yaml.full_load"}:
             self.add("INJ-YAML", node, severity="MEDIUM" if attr == "full_load" else None)
-        elif full == "flask.render_template_string" and first is not None and self.dynamic(first):
-            self.add("INJ-HTML", node, severity="HIGH")
+        elif (full in _TEMPLATES or attr == "from_string" and self.modules & {"jinja2", "flask", "django", "mako"}) and first is not None and (
+                self.dynamic(first) is not None or self.from_request(first)):
+            sandbox = any(name.startswith("jinja2.sandbox") for name in self.imports.values())
+            self.add("INJ-TEMPLATE", node, severity="MEDIUM" if sandbox else "CRITICAL" if self.from_request(first) else None)
         elif attr == "extractall" and "tarfile" in self.modules and _kw(node, "filter") is None and "zipfile" not in self.modules:
             self.add("INJ-PATH", node)
 

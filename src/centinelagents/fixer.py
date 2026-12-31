@@ -156,6 +156,13 @@ def plan_fixes(findings: list[Finding], repo_root: str | Path) -> FixPlan:
             plan.skipped.append(f"{package}: file {target} was not found.")
             continue
         version = _max_version([_first(f.fixed_version or "") for f in items])
+        if path.name in {"package-lock.json", "npm-shrinkwrap.json"}:  # it has the hash of each package: only npm can rewrite it
+            manifest = path.with_name("package.json")
+            direct = manifest.is_file() and _fix_package_json(manifest.read_text(encoding="utf-8"), package, version)[1]
+            where = f"in `{Path(target).parent}`" if Path(target).parent != Path(".") else "in the project"
+            plan.skipped.append(f"{package}: run `npm install {package}@{version}` {where}, which also updates {path.name}." if direct
+                                else f"{package}: transitive dependency; run `npm update {package}` {where} and check that it reaches {version}.")
+            continue
         current = plan.new_contents.get(target, path.read_text(encoding="utf-8"))
         try:
             updated, old = EDITORS[pkg_type](current, package, version)
