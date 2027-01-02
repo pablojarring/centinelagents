@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from centinelagents import cli
 from centinelagents.crows import art, session, stage, terminal
-from centinelagents.crows.story import Duel, Step, Story, clean, finished, started, tell
+from centinelagents.crows.story import Act, Step, Story, clean, finished, started, tell
 from centinelagents.swarm.graph import audit
 from centinelagents.swarm.models import CodeFinding, Edit, Rejected, SourceFile
 from centinelagents.swarm.rules import scan_file
@@ -57,7 +57,7 @@ def test_centinel_alone_checks_the_folder_where_you_are(project):
     result = CliRunner().invoke(cli.app, [])
     assert result.exit_code == 1  # it found something urgent, and in a pipe that has to be noticed
     assert "in 1 file" in result.output
-    assert "\x1b[?" not in result.output and "▀" not in result.output  # no ravens without a person looking
+    assert "\x1b[?" not in result.output and "▀" not in result.output  # no crows without a person looking
     assert (project / "reports/audit/report.md").exists()
     assert (project / "app.py").read_text() == CODE
 
@@ -75,13 +75,13 @@ def test_the_other_commands_still_work(project):
     assert CliRunner().invoke(cli.app, ["audit", ".", "--fail-on", "never"]).exit_code == 0
 
 
-def test_each_throw_is_something_that_the_audit_found():
+def test_each_act_is_something_that_the_audit_found():
     story = tell(state(
         findings=[finding("a"), finding("b", line=9), finding("c", file="tests/t.py", in_test=True), finding("d", rule="PQC-KEY", title="RSA", priority="P3"), finding("e", rule="SEC-KEY", title="Key", priority="P2")],
         edits=[Edit(finding_id="e", file="app.py", old="x", new="y", explanation="")],
         rejected=[Rejected(what="Path", where="z.py:1", reason="refuted by the skeptic: it is fixed"), Rejected(what="file", where="big.js", reason="larger than 400 KB")],
     ), "shop")
-    assert [(d.outcome, d.times) for d in story.duels] == [("open", 2), ("patched", 1), ("open", 1), ("dud", 1)]
+    assert [(d.outcome, d.times) for d in story.acts] == [("open", 2), ("patched", 1), ("open", 1), ("dud", 1)]
     assert (story.open, story.patched, story.duds) == (3, 1, 1)
     *_, last = stage.perform(story)
     assert last.score == (3, 1, 1)
@@ -90,7 +90,7 @@ def test_each_throw_is_something_that_the_audit_found():
 def test_many_findings_are_counted_even_if_they_are_not_all_shown():
     found = [finding(str(i), rule=f"R-{i}") for i in range(30)]
     story = tell(state(findings=found + [finding("z", rule="Z", priority="P4")], edits=[Edit(finding_id="z", file="app.py", old="x", new="y", explanation="")]), "shop")
-    assert len(story.duels) == 7 and story.duels[-1].outcome == "patched"
+    assert len(story.acts) == 7 and story.acts[-1].outcome == "patched"
     assert (story.open, story.patched) == (30, 1)
 
 
@@ -113,9 +113,9 @@ def test_names_from_the_code_cannot_give_orders_to_the_terminal():
 
 @pytest.mark.parametrize("size", [(62, 24), (80, 24), (110, 42), (200, 60)])
 def test_every_frame_fits_in_its_place(size):
-    story = Story("shop", 2, [Duel(o, "r" * 200, "漢" * 200, 3) for o in ("open", "patched", "dud")], 9, 9, 9)
+    story = Story("shop", 2, [Act(o, "r" * 200, "漢" * 200, 3) for o in ("open", "patched", "dud")], 9, 9, 9)
     screen = terminal.Terminal(io.StringIO(), size, False, ("漢" * 200, "y" * 200))
-    busy = [stage.prowl(t / 3) for t in range(20)]
+    busy = [stage.idle(t / 3) for t in range(20)]
     for frame in busy:
         frame.log = [Step("red", "recon", "漢" * n, "x" * 90, running=n % 3 == 0) for n in range(40)]
     heights = set()
@@ -128,65 +128,55 @@ def test_every_frame_fits_in_its_place(size):
 
 def test_the_agents_that_are_working_are_never_pushed_out_of_the_screen():
     screen = terminal.Terminal(io.StringIO(), (100, 30), True)
-    frame = stage.prowl(1)
+    frame = stage.idle(1)
     frame.log = [Step("red", "slow", "still here", running=True), *(Step("blue", "quick", str(n)) for n in range(50))]
     shown = "\n".join(screen.lines(frame))
     assert "still here" in shown and "49" in shown and " 3" + "\n" not in shown
 
 
-def test_everything_that_is_drawn_has_a_colour():
-    names = ["nest", *(f"egg{i}" for i in range(4)), *(f"{team}:{pose}" for team in ("red", "blue") for pose in ("perch", "call", "strike", *range(art.FLIGHT)))]
-    for name in names:
-        for flipped in (False, True):
-            dots = art.sprite(name, 1, flipped)
-            assert len(dots) > 100 and all(re.fullmatch("#[0-9a-f]{6}", colour) for _, _, colour in dots)
+def everything():
+    story = Story("x", 1, [Act(o, "a", "b") for o in ("open", "patched", "dud")], 1, 1, 1)
+    return [*(stage.idle(t / 12) for t in range(12 * 21)), *stage.perform(story), *stage.perform(Story("x", 1, patched=1))]
 
 
-@pytest.mark.parametrize("size", [(62, 24), (110, 42)])
-def test_the_ravens_are_black_and_only_the_eye_has_colour(size):
-    scale = terminal.Terminal(io.StringIO(), size, True).scale
-    for team in ("red", "blue"):
-        for pose in ("perch", "call", "strike", *range(art.FLIGHT)):
-            for flipped in (False, True):
-                assert {colour for _, _, colour in art.sprite(f"{team}:{pose}", scale, flipped)} == {art.BLACK, art.EYES[team]}
+def test_the_crows_are_small_dark_and_never_leave_the_scene():
+    poses = set()
+    for frame in everything():
+        picture = terminal.paint(frame)
+        assert len(picture) == art.HEIGHT == 8 and {len(row) for row in picture} == {art.WIDTH}
+        for crow in frame.crows:
+            poses.add(crow.pose)
+            own = {colour for _, _, colour in art.sprite(crow.team, crow.pose)}
+            assert {art.BODY, art.BEAK} <= own <= {art.BODY, art.BEAK, art.EYES[crow.team]}
+    assert poses == set(art.POSES)  # and no drawing is left unused
 
 
-@pytest.mark.parametrize("size", [(80, 24), (110, 42), (200, 60)])
-def test_the_picture_stays_small(size):
-    screen = terminal.Terminal(io.StringIO(), size, True)
-    assert screen.rows <= size[1] / 3 and screen.rows <= 10 and screen.room >= screen.rows
+def test_they_do_not_step_on_each_other():
+    for frame in everything():
+        red, blue = ({(x + stage.HOME[c.team] + (c.x if c.team == "red" else -c.x), y + 1 - c.up) for x, y, _ in art.sprite(c.team, c.pose)} for c in frame.crows)
+        assert not red & blue
 
 
-@pytest.mark.parametrize("dots, letter", [("aaaa", " "), ("abab", "▌"), ("aabb", "▀"), ("abba", "▚"), ("abbb", "▘")])
-def test_four_dots_in_each_character(dots, letter):
-    front, back, drawn = terminal._cell(tuple({"a": "#000000", "b": "#ffffff"}[d] for d in dots))
-    opposite = {"▌": "▐", "▀": "▄", "▚": "▞", "▘": "▟"}
-    assert drawn == letter or (drawn == opposite.get(letter) and front == "#ffffff")
-
-
-def test_the_egg_cracks_as_much_as_what_stays_open():
-    def light(opened):
-        *_, last = stage.perform(Story("x", 1, [Duel("open", "a", "b")] * opened, open=opened))
-        return sum(colour == art.GLOW for row in terminal.paint(last) for colour in row)
-
-    levels = [light(n) for n in range(4)]
-    assert levels[0] == 0 < levels[1] < levels[2] < levels[3]
-
-
-def test_blue_meets_red_in_the_air_and_only_an_open_finding_reaches_the_egg():
+def test_blue_only_wears_sunglasses_for_a_checked_patch():
     for outcome in ("open", "patched", "dud"):
-        story = Story("x", 1, [Duel(outcome, "a", "b")], open=int(outcome == "open"), patched=int(outcome == "patched"), duds=int(outcome == "dud"))
-        flying = [{f.name.split(":")[0] for f in frame.figures if f.name.split(":")[-1].isdigit()} for frame in stage.perform(story)]
-        assert ({"red", "blue"} in flying) is (outcome != "dud")
-        assert any(frame.flash for frame in stage.perform(story)) is (outcome == "open")
-        *_, last = stage.perform(story)
-        assert last.figures[0].name == ("egg1" if outcome == "open" else "egg0")
+        frames = list(stage.perform(Story("x", 1, [Act(outcome, "a", "b")], open=int(outcome == "open"), patched=int(outcome == "patched"), duds=int(outcome == "dud"))))
+        assert any(crow.pose == "shades" for frame in frames for crow in frame.crows) is (outcome == "patched")
+    *_, last = stage.perform(Story("x", 1, patched=1, open=1))
+    assert {crow.pose for crow in last.crows} == {"stand"}  # no party while something is open
+
+
+@pytest.mark.parametrize("above, below, letter", [("", "", " "), (art.BODY, "", "▀"), ("", art.BODY, "▄"), (art.BODY, art.BODY, "█"), (art.BODY, art.BEAK, "▀")])
+def test_two_pixels_in_each_character(monkeypatch, above, below, letter):
+    monkeypatch.setattr(terminal, "paint", lambda _: [[above], [below]])
+    (line,) = terminal.Terminal(io.StringIO(), (80, 24), True).scene(stage.Frame())
+    assert re.sub(r"\x1b\[[0-9;]*m", "", line) == "  " + letter
+    assert ("48;2" in line) is (bool(above and below) and above != below)  # the rest is the background of the terminal
 
 
 def test_it_only_redraws_what_changed():
     out = io.StringIO()
     screen = terminal.Terminal(out, (90, 40), True)
-    frame = stage.prowl(0)
+    frame = stage.idle(0)
     screen.draw(frame)
     size = len(out.getvalue())
     screen.draw(frame)
@@ -194,7 +184,7 @@ def test_it_only_redraws_what_changed():
 
 
 @pytest.mark.parametrize("name, value", [("CI", "1"), ("NO_COLOR", "1"), ("TERM", "dumb"), ("CENTINEL_PLAIN", "1"), (None, None)])
-def test_when_the_ravens_come_out(monkeypatch, name, value):
+def test_when_the_crows_come_out(monkeypatch, name, value):
     for other in ("CI", "NO_COLOR", "CENTINEL_PLAIN"):
         monkeypatch.delenv(other, raising=False)
     monkeypatch.setenv("TERM", "xterm-256color")
@@ -242,7 +232,7 @@ def test_an_error_of_the_audit_is_not_hidden_and_the_cursor_returns(monkeypatch)
     assert out.getvalue().endswith("\x1b[?25h\n")
 
 
-def test_the_questions_after_the_fight(monkeypatch, capsys, tmp_path):
+def test_the_questions_after_the_audit(monkeypatch, capsys, tmp_path):
     answers = iter(["1", "99", "more", "patch", "again"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     found = state(findings=[finding(remediation="use parameters\x1b[2J")], patch="--- a\n+evil\x1b[2J\n")

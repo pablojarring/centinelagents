@@ -2,11 +2,11 @@
 
 [![tests](https://github.com/pablojarring/centinelagents/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/pablojarring/centinelagents/actions/workflows/tests.yml) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue) [![MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-**`cd` into any project. Type `centinel`. Watch red and blue fight over your code.**
+**`cd` into any project. Type `centinel`. Watch the agents work on it.**
 
-![A terminal. In a corner, two small black ravens, one with a red eye and one with a blue eye, fight over an egg in front of the moon. Below, a line for each agent with what it is doing and what it found](docs/ravens.gif)
+![A terminal. At the top, two tiny crows, one with a red eye and one with a blue eye, hop and dance. Below, a line for each agent with what it is doing and what it found](docs/crows.gif)
 
-An open-source security auditor for your terminal. It reads your code, your infrastructure and your servers, finds vulnerabilities, tries to prove itself wrong, and proposes patches that it has already checked.
+An open-source security auditor for your terminal, made for people who test code that is theirs or that they are authorized to test. It reads your code, your infrastructure and your servers, finds vulnerabilities, tries to prove itself wrong, and proposes patches that it has already checked.
 
 - **Free, and nothing to sign up for.** Without a model it runs on fixed rules, and your code does not leave your machine.
 - **Bring your own brain.** Add Claude Code, Codex, an API key or a model inside your network, and it also looks for the flaws in logic and permissions that no rule can see.
@@ -33,11 +33,11 @@ It does not change your code. When the audit ends it stays open: type the number
 
 ## What you are looking at
 
-The egg is your code. For each flaw that was found, the red raven flies at it and the blue one goes out to meet it. Blue only wins if there is a patch that was checked again. What stays open cracks the egg.
+Each line is an agent that is really running, with what it was given and what came out. Then come the results, one by one, and all of them are in `findings.json`.
 
-It is the audit, not a decoration: each line is an agent that is really running, and every flight is a finding of `findings.json`. It is also only a picture of the results: nobody attacks your code.
+The crows are company. They chase bugs and dance while the agents work. Red hops when something stays open, and blue puts its sunglasses on when there is a patch that was checked again.
 
-The ravens come out when a person is looking. In CI, in a pipe, with `NO_COLOR` or in a small window you get plain text and the usual exit codes. `centinel --plain` turns them off, and `CENTINEL_PLAIN=1` does it for good.
+The crows come out when a person is looking. In CI, in a pipe, with `NO_COLOR` or in a small window you get plain text and the usual exit codes. `centinel --plain` turns them off, and `CENTINEL_PLAIN=1` does it for good.
 
 ## How good is it?
 
@@ -49,7 +49,7 @@ What it adds today is the rest: evidence for each control, patches that were che
 
 | Command | What it does |
 |---|---|
-| `centinel` | Checks the folder where you are, with the ravens |
+| `centinel` | Checks the folder where you are, with the crows |
 | `centinel audit` | The same with all the options: audits the code and infrastructure of a project, and suggests changes |
 | `centinel inspect` | Reviews live Linux servers and Docker containers, and the network between them, without changing anything |
 | `centinel fleet` | Audits many repositories and systems and joins the results |
@@ -101,6 +101,7 @@ It fails if there is something urgent (P1). To add a model, see [where to run it
 | [Post-quantum](docs/post-quantum.md) | What a quantum computer would break, what to change first, and a kit for Python |
 | [Dependency triage](docs/dependency-triage.md) | `centinel scan`: which CVEs matter, and the pull request that fixes them |
 | [Evaluation and limits](docs/evaluation.md) | How much it finds, and what it does not |
+| [Idea: a desktop app](docs/desktop-app.md) | A design note: prompt-to-sandbox so patches can be checked, not just claimed |
 
 ## What you can rely on
 
