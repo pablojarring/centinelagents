@@ -229,6 +229,22 @@ def test_inventory_skips_links_vendored_and_binary(tmp_path):
     ('c.execute("SELECT * FROM t WHERE a = {a}".format(**ids))', "HIGH"),
     ('c.execute("SELECT * FROM t WHERE a = %s" % (n * 2))', "HIGH"),
     ('c.execute("SELECT * FROM t WHERE a = %s" % str(n))', "HIGH"),
+    ('c.execute("SELECT * FROM t" + (" LIMIT 1" if n else ""))', None),
+    ('c.execute("SELECT * FROM t" + (" LIMIT 1" if n else ids))', "HIGH"),
+    # a list or a dictionary that something else can fill
+    ('w = []\n    w.append("a = \'" + n + "\'")\n    c.execute("SELECT * FROM t WHERE " + " AND ".join(w))', "HIGH"),
+    ('w = []\n    fill(w, n)\n    c.execute("SELECT * FROM t WHERE " + " AND ".join(w))', "HIGH"),
+    ('w = []\n    z = w\n    z.append(n)\n    c.execute("SELECT * FROM t WHERE " + " AND ".join(w))', "HIGH"),
+    ('w = ["a"] * 2\n    w[0] = n\n    c.execute("SELECT * FROM t WHERE " + " AND ".join(w))', "HIGH"),
+    ('w = ["a" for _ in ids]\n    w.append(n)\n    c.execute("SELECT * FROM t WHERE " + " AND ".join(w))', "HIGH"),
+    ('w = [] if n else ["a"]\n    w.append(n)\n    c.execute("SELECT * FROM t WHERE " + " AND ".join(w))', "HIGH"),
+    ('d = {"a": "x"}\n    d["a"] = n\n    c.execute("SELECT * FROM %(a)s" % d)', "HIGH"),
+    # a name that gets its value in another way
+    ('t = "a"\n    match n:\n        case t:\n            c.execute("SELECT * FROM %s" % t)', "HIGH"),
+    ('t = "a"\n    try:\n        g()\n    except ValueError as t:\n        c.execute("SELECT * FROM %s" % t)', "HIGH"),
+    ('with g() as t:\n        c.execute("SELECT * FROM %s" % t)', "HIGH"),
+    ('for T in ids:\n        c.execute("SELECT * FROM %s" % T)', "HIGH"),
+    ('c.execute("SELECT * FROM %s" % TABLE)', None),
 ])
 def test_what_a_query_is_made_of(body, severity):
     found = scan_file(SourceFile(path="a.py", lang="python", text=f"from flask import request\n\n\ndef f(c, n, ids, ops):\n    {body}\n"))
@@ -251,3 +267,31 @@ def test_a_name_or_an_example_is_not_a_leaked_password(text, severity):
 def test_a_token_in_the_documentation_is_as_serious_as_anywhere():
     text = f'def f():\n    """Use ghp_{"a1B2" * 9}"""'
     assert [f.severity for f in scan_file(SourceFile(path="a.py", lang="python", text=text))] == ["CRITICAL"]
+
+
+@pytest.mark.parametrize("code, severity", [
+    ('import pickle\ndef f():\n    with open("model.pkl", "rb") as h:\n        return pickle.load(h)', "MEDIUM"),
+    ('import pickle\ndef f(path):\n    return pickle.load(open(path, "rb"))', "MEDIUM"),
+    ('import pickle, flask\ndef f():\n    return pickle.load(open("model.pkl", "rb"))', "MEDIUM"),
+    ('def f(path):\n    with open(path) as h:\n        exec(compile(h.read(), path, "exec"))', "MEDIUM"),
+    ('from types import CodeType\ndef f(code: CodeType):\n    exec(code)', "MEDIUM"),
+    # it can come from outside, or it is not known
+    ('import pickle, flask\ndef f(path):\n    return pickle.load(open(path, "rb"))', "HIGH"),
+    ('import pickle\ndef f(request):\n    return pickle.load(open(request.args["p"], "rb"))', "HIGH"),
+    ('import pickle\ndef f(data):\n    return pickle.loads(data)', "HIGH"),
+    ('import pickle\nfrom urllib.request import urlopen\ndef f(u):\n    with urlopen(u) as h:\n        return pickle.load(h)', "HIGH"),
+    ('import pickle\ndef f(s):\n    h = open("a")\n    h = s.makefile()\n    return pickle.load(h)', "HIGH"),
+    ('import pickle\ndef f(s):\n    with open("a") as h:\n        for h in s:\n            return pickle.load(h)', "HIGH"),
+    ('from types import CodeType\ndef f(code: str | CodeType):\n    exec(code)', "HIGH"),
+    ('def f(text):\n    exec(compile(text, "a", "exec"))', "HIGH"),
+    ('def f():\n    eval(input())', "HIGH"),
+])
+def test_where_the_code_and_the_pickles_come_from(code, severity):
+    found = scan_file(SourceFile(path="a.py", lang="python", text=code))
+    assert [f.severity for f in found if f.rule in {"INJ-EVAL", "INJ-DESER"}] == [severity]
+
+
+@pytest.mark.parametrize("text, reported", [('PAGE % {"title": "Not found"}', False), ('PAGE % {"title": name}', True), ('"Hello " + name', True)])
+def test_a_template_of_fixed_text(text, reported):
+    code = f"import jinja2\nPAGE = '<h1>%(title)s</h1>'\ndef f(name):\n    return jinja2.Template({text})"
+    assert ("INJ-TEMPLATE" in rules("a.py", code)) is reported
