@@ -21,6 +21,7 @@ class Finding(BaseModel):
     pkg_type: str = ""
     aliases: list[str] = Field(default_factory=list)  # other names of the same vulnerability
     published: str = ""
+    used_in: list[str] = Field(default_factory=list)  # where the code imports it ("file:line"); empty if it was not checked
 
     # Enrichment
     in_kev: bool = False

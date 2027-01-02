@@ -6,6 +6,7 @@ from pathlib import Path
 
 import typer
 
+from ..usage import describe, imported
 from .story import clean, tell
 from .terminal import replay
 
@@ -19,7 +20,7 @@ def _rows(state: dict) -> list[tuple[str, str, list[str]]]:
     rows = [(f.priority, f"{f.title} · {f.file}:{f.line}" + ("  [patch ready]" if f.id in fixed else ""),
              [f.snippet, f.explanation, f"Fix: {f.remediation}" if f.remediation else "", f"A skeptic doubts it: {f.verdict_reason}" if f.verdict == "disputed" else ""])
             for f in state["findings"] if not f.in_test]
-    rows += [(c.priority, f"{c.package} {c.installed_version} · {c.cve}" + ("  [being exploited]" if c.in_kev else ""), [c.title, c.remediation or ""]) for c in state.get("cves", [])]
+    rows += [(c.priority, f"{c.package} {c.installed_version} · {c.cve}" + ("  [being exploited]" if c.in_kev else ""), [c.title, f"Your code imports it in {describe(c)}" if imported(c) else "", c.remediation or ""]) for c in state.get("cves", [])]
     return sorted(rows, key=lambda r: r[0])
 
 

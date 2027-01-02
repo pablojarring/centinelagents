@@ -24,4 +24,4 @@ Outside Python the rules are patterns and do not follow data across functions; v
 
 **What still needs a person:** this automates a large part of a security review, not the job of whoever is responsible for it. It does not attack the system to confirm that something is exploitable, does not monitor or respond to incidents, does not see phishing, physical access or processes, does not know what the business can tolerate, and does not decide which risks are accepted. It is a photograph of one moment: run it periodically.
 
-**About dependencies:** it needs exact versions, from lock files, `requirements.txt` with `==` or `pom.xml`. What has no exact version is counted and reported as not compared. The lists only contain what someone has already published.
+**About dependencies:** it needs exact versions, from lock files, `requirements.txt` with `==` or `pom.xml`. What has no exact version is counted and reported as not compared. The lists only contain what someone has already published. "No import found" does not mean that a package is safe: another package can use it, or it can be loaded by its name.

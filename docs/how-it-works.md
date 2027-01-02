@@ -46,7 +46,7 @@ recon ─┬─ intelligence ───┐
 | **Rules** | Deterministic base. Analyzes Python through its syntax tree, and JavaScript/TypeScript, Java, Kotlin, Go, Rust, C#, PHP, Ruby, C/C++, nginx, HAProxy, SSH, Docker and GitHub Actions through patterns |
 | **Network analyst** | Joins Compose, Kubernetes, Terraform and the live systems in a single model, and calculates the paths from outside to what matters |
 | **Planner** | Measures the project and builds the team (see below) |
-| **Dependencies** | Orders the vulnerable packages by real risk. If [Trivy](https://trivy.dev) is installed, it also adds container images and their system packages |
+| **Dependencies** | Orders the vulnerable packages by real risk, and says where your code imports each one (Python, JavaScript and Go). This never lowers a priority. If [Trivy](https://trivy.dev) is installed, it also adds container images and their system packages |
 | **Specialists** (LLM) | Cryptography, injection, configuration, business logic, AI applications and privacy, in parallel. Only the ones the code needs |
 | **Investigators** (LLM) | Each one receives some controls and follows them between files: lists, reads and searches in a read-only copy until it can prove an answer |
 | **Skeptics** (LLM) | Try to refute each finding with its context. In large projects, three vote on each serious one |
