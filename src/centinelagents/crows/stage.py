@@ -1,4 +1,4 @@
-"""The animation: a list of frames, each with what is on the stage and what each crow says."""
+"""The animation: a list of frames, each with what is on the scene and what has happened until then."""
 
 from __future__ import annotations
 
@@ -6,105 +6,129 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from math import pi, sin
 
-from .art import HEIGHT, WIDTH
-from .story import Duel, Story
+from .art import FLIGHT, FLY_WIDE, PERCH_WIDE, WIDTH
+from .story import Duel, Step, Story
 
-FPS = 12
-RED, BLUE, NEST = 4, 39, 63  # left side of each one
+FPS = 15
+PERCH = {"red": (-1, 3), "blue": (WIDTH - PERCH_WIDE + 1, 3)}
+CLASH = {"red": (-2, -6), "blue": (WIDTH - FLY_WIDE + 2, -6)}  # where they meet in the air
+HIT = (2, 2)  # red, with its claws on the egg
+EGG, NEST = (65, 37), (55, 61)
+
+
+@dataclass(frozen=True)
+class Figure:
+    name: str
+    x: float
+    y: float
+    flipped: bool = False
+    spread: float = 0  # from 0, whole, to 1, turned into loose pixels
 
 
 @dataclass
 class Frame:
-    figures: list[tuple[str, int, int, bool]] = field(default_factory=list)  # (name, left side, feet, looks left)
-    shout: tuple[int, str] | None = None  # (where, what), on the first line
-    red: str = ""
-    blue: str = ""
-    score: tuple[int, int, int] = (0, 0, 0)  # got in, patched, duds
+    figures: list[Figure] = field(default_factory=list)
+    sparks: list[tuple[float, float]] = field(default_factory=list)
+    flash: bool = False
+    log: list[Step] = field(default_factory=list)
+    score: tuple[int, int, int] = (0, 0, 0)  # open, patched, refuted
 
 
-def _crow(team: str, pose: str, x: float, lift: float = 0, soot: bool = False) -> tuple[str, int, int, bool]:
-    return f"{team}:soot:{pose}" if soot else f"{team}:{pose}", round(x), HEIGHT - round(lift), team == "blue"
+def _ease(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * (3 - 2 * t)
 
 
-def _arc(t: float, start: tuple[float, float], end: tuple[float, float], height: float) -> tuple[int, int]:
-    return round(start[0] + (end[0] - start[0]) * t), round(start[1] + (end[1] - start[1]) * t - sin(pi * t) * height)
+def _between(t: float, a: tuple[float, float], b: tuple[float, float], rise: float = 0) -> tuple[float, float]:
+    k = _ease(t)
+    return a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k - sin(pi * k) * rise
 
 
-def _nest(cracks: int, shake: bool = False) -> tuple[str, int, int, bool]:
-    return f"nest{min(cracks, 3)}", NEST + shake, HEIGHT, False
+def _perched(team: str, pose: str = "perch", spread: float = 0) -> Figure:
+    return Figure(f"{team}:{pose}", *PERCH[team], team == "blue", spread)
 
 
-def _hop(t: float) -> int:
-    return int(t * 4) % 2
+def _flying(team: str, i: int, at: tuple[float, float], back: bool = False, pose: str = "", spread: float = 0) -> Figure:
+    return Figure(f"{team}:{pose or i % FLIGHT}", *at, (team == "blue") != back, spread)
 
 
-def prowl(t: float, red: str, blue: str) -> Frame:
-    """While the audit works: red walks up and down looking for a way in, and blue keeps watch."""
-    way, phase = divmod(t / 2.4, 1)
-    right = int(way) % 2 == 0
-    walker = _crow("red", "step" if int(t * 8) % 2 else "stand", 2 + 15 * (phase if right else 1 - phase))
-    return Frame([_nest(0), (*walker[:3], not right), _crow("blue", "stand", BLUE, int(t) % 2 and _hop(t))], None, red, blue)
+def _egg(cracks: int) -> list[Figure]:
+    return [Figure(f"egg{min(cracks, 3)}", *EGG), Figure("nest", *NEST)]
+
+
+def _claws(i: int, x: float, y: float) -> list[tuple[float, float]]:
+    """A cut of light where they hit each other."""
+    lean = (1, -1, .4)[i // 2 % 3]
+    return [(x + k * lean, y + k) for k in range(-9, 10)]
+
+
+def prowl(t: float) -> Frame:
+    """While the audit works: red circles in front of the moon, looking for a way in, and blue keeps watch."""
+    i = int(t * FPS)
+    f = Frame(_egg(0))
+    if t < .8:
+        f.figures += [_perched("red", spread=1 - t / .8), _perched("blue", spread=1 - t / .8)]
+        return f
+    way, phase = divmod((t - .8) / 2.6, 1)
+    left = int(way) % 2 == 0
+    x = -4 + 78 * _ease(phase if left else 1 - phase)
+    f.figures = [_flying("red", i, (x, -4 + sin(t * 1.7) * 3), not left), *f.figures, _perched("blue")]
+    return f
 
 
 def _duel(duel: Duel, score: tuple[int, int, int], after: tuple[int, int, int]) -> Iterator[Frame]:
-    hand, shield, egg = (RED + 12, 9), (BLUE - 9, 14), (NEST + 3, 15)
-    times = f" x{duel.times}" if duel.times > 1 else ""
-    for i in range(int(FPS * 2.8)):
+    dud, got_in = duel.outcome == "dud", duel.outcome == "open"
+    for i in range(int(FPS * (2.2 if dud else 3.1))):
         t = i / FPS
-        f = Frame(red=duel.red, blue=duel.blue if t > 1 else "", score=after if t > 1.1 else score)
-        flight, hit = (t - .5) / .5, t - 1
-        red, blue, extra = _crow("red", "stand" if t > .7 else "caw", RED), _crow("blue", "stand", BLUE), []
-        cracks = score[0]
-        if t < .5:
-            red, extra = _crow("red", "wing", RED), [(duel.weapon, RED, 6, False)]
-        elif duel.outcome == "open":
+        done = t > (1 if dud else 1.9 if got_in else 1.6)
+        now = after if done else score
+        f = Frame(log=[duel.step(done)], score=now)
+        if t < .25:
+            ravens = [_perched("red", "call"), _perched("blue")]
+        elif dud:  # it was nothing: red falls apart on its way
+            gone = (t - .8) / .7
+            ravens = [_perched("blue"), _flying("red", i, _between((t - .25) / 1.1, PERCH["red"], (26, -4), 6), spread=max(0, gone)) if gone < 1 else _perched("red", spread=max(0, 1 - (t - 1.5) / .5))]
+        elif t < .9:
+            k = (t - .25) / .65
+            ravens = [_flying("red", i, _between(k, PERCH["red"], CLASH["red"], 5)), _flying("blue", i + 4, _between(k, PERCH["blue"], CLASH["blue"], 5))]
+        elif t < 1.55:  # claw against claw
+            push = sin((t - .9) * 13) * 4
+            ravens = [_flying("red", i, (CLASH["red"][0] + push, CLASH["red"][1])), _flying("blue", i + 6, (CLASH["blue"][0] + push, CLASH["blue"][1]))]
+            f.sparks = _claws(i, 76 + push, 30) if i % 4 < 2 else []
+        elif got_in:
+            hit = t - 1.9
             if hit < 0:
-                blue, extra = _crow("blue", "wing", BLUE, sin(pi * flight) * 3), [(duel.weapon, *_arc(flight, hand, egg, 9), False)]
+                ravens = [_flying("blue", i, CLASH["blue"], spread=(t - 1.55) / .6), _flying("red", i, _between((t - 1.55) / .35, CLASH["red"], HIT), pose="strike")]
             else:
-                cracks = after[0]
-                red, f.shout = _crow("red", "caw" if _hop(t * 1.5) else "stand", RED, _hop(t * 1.5) * 2), (NEST + 5, f"IT GOT IN{times}")
-                blue = _crow("blue", "caw" if hit < .6 else "stand", BLUE, soot=True)
-                if hit < .5:
-                    extra = [(f"boom{min(2, int(hit * 6))}", NEST + (3 if hit < 1 / 6 else 1 if hit < 1 / 3 else 0), 18, False)]
-                elif hit < 1.1:
-                    extra = [(f"puff{int(hit * 4) % 2}", NEST + 3, 11, False)]
-        elif duel.outcome == "patched":
-            extra = [("shield", BLUE - 4, 18, False)]
-            if hit < 0:
-                extra.append((duel.weapon, *_arc(flight, hand, shield, 6), False))
-            elif hit < .45:
-                extra.append((duel.weapon, *_arc(hit / .45, shield, (RED + 8, 14), 7), False))
-                f.shout = (BLUE - 2, "CLANG")
-            else:
-                red = _crow("red", "down", RED, soot=True)
-                blue = _crow("blue", "caw" if _hop(t * 1.5) else "stand", BLUE, _hop(t * 1.5) * 2)
-                f.shout = (BLUE + 8, f"PATCHED{times}")
-                if hit < .95:
-                    step = min(2, int((hit - .45) * 6))
-                    extra.append((f"boom{step}", RED + (7, 5, 4)[step], 18, False))
-        elif hit < 0:
-            extra = [(duel.weapon, *_arc(flight, hand, (BLUE - 10, HEIGHT), 7), False)]
+                f.flash = hit < .1
+                red = _flying("red", i, _between(hit / .8, HIT, (-20, -2), 12), back=True) if hit < .8 else _perched("red")
+                blue = _flying("blue", i, CLASH["blue"], spread=.58 + hit) if hit < .4 else _perched("blue", spread=max(0, 1 - (hit - .4) / .5))
+                ravens = [blue, red]
         else:
-            extra = [(duel.weapon, BLUE - 10, HEIGHT, False)] + ([(f"puff{int(hit * 4) % 2}", BLUE - 10, 13, False)] if hit < 1 else [])
-            blue, f.shout = _crow("blue", "caw" if _hop(t * 1.5) else "stand", BLUE, _hop(t * 1.5)), (BLUE - 7, "DUD")
-        f.figures = [_nest(cracks, duel.outcome == "open" and 0 <= hit < .5 and i % 2 == 0), red, blue, *extra]
+            won = t - 1.55
+            red = _flying("red", i, (CLASH["red"][0] - won * 14, CLASH["red"][1] + won * won * 34), spread=.1 + won) if won < .85 else _perched("red", spread=max(0, 1 - (won - .85) / .5))
+            blue = _flying("blue", i, CLASH["blue"] if won < .4 else _between((won - .4) / .7, CLASH["blue"], (WIDTH - FLY_WIDE + 14, 0), 6)) if won < 1.1 else _perched("blue")
+            ravens = [red, blue]
+        f.figures = [*_egg(now[0]), *ravens]
         yield f
 
 
 def _ending(story: Story) -> Iterator[Frame]:
-    winner, line = story.ending()
-    for i in range(int(FPS * 1.6) + 1):
-        up = int(i / FPS * 5) % 2 if i < FPS * 1.6 else 0
-        red = _crow("red", "caw" if up else "stand", RED, up * 2) if winner == "red" else _crow("red", "down" if winner == "blue" else "stand", RED, soot=winner == "blue")
-        blue = _crow("blue", "caw" if up else "stand", BLUE, up * 2) if winner == "blue" else _crow("blue", "stand", BLUE)
-        yield Frame([_nest(story.open), red, blue], (WIDTH // 2, {"red": "RED GOT IN", "blue": "BLUE HOLDS", "draw": "NO WAY IN, YET"}[winner]),
-                    line if winner != "blue" else "I'll be back.", line if winner == "blue" else "Your move.", (story.open, story.patched, story.duds))
+    for i in range(int(FPS * 1.4) + 1):
+        f = Frame([*_egg(story.open), _perched("red"), _perched("blue")], score=(story.open, story.patched, story.duds))
+        yield f
 
 
 def perform(story: Story) -> Iterator[Frame]:
     got_in = patched = duds = 0
+    log: list[Step] = []
     for duel in story.duels:
         before = (got_in, patched, duds)
         got_in, patched, duds = got_in + duel.times * (duel.outcome == "open"), patched + duel.times * (duel.outcome == "patched"), duds + duel.times * (duel.outcome == "dud")
-        yield from _duel(duel, before, (got_in, patched, duds))
-    yield from _ending(story)
+        for frame in _duel(duel, before, (got_in, patched, duds)):
+            frame.log = [*log, *frame.log]
+            yield frame
+        log.append(duel.step(True))
+    for frame in _ending(story):
+        frame.log = [*log, story.ending()]
+        yield frame

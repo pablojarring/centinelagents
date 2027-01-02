@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..report import count
 
@@ -19,12 +19,28 @@ def clean(text: object, limit: int = 120) -> str:
 
 
 @dataclass(frozen=True)
+class Step:
+    """A line of what is happening."""
+
+    team: str  # red, blue or nobody
+    label: str
+    text: str
+    more: str = ""
+    running: bool = False
+
+
+@dataclass(frozen=True)
 class Duel:
-    weapon: str  # bomb, key, atom, parcel
     outcome: str  # patched, dud, open
-    red: str
-    blue: str
+    red: str  # what was found, and where
+    blue: str  # the answer
     times: int = 1
+
+    def step(self, done: bool) -> Step:
+        if not done:
+            return Step("red", "finding", self.red, running=True)
+        label = ("refuted" if self.outcome == "dud" else self.outcome) + (f" x{self.times}" if self.times > 1 else "")
+        return Step({"open": "red", "patched": "blue"}.get(self.outcome, ""), label, self.red, self.blue)
 
 
 @dataclass
@@ -41,17 +57,13 @@ class Story:
     def total(self) -> int:
         return self.patched + self.open + self.duds
 
-    def ending(self) -> tuple[str, str]:
+    def ending(self) -> Step:
         rest = f" {count(self.unknown, 'control')} could not be assessed." if self.unknown else ""
         if self.open:
-            return "red", f"{count(self.open, 'hole')} still open, {self.patched} with a checked patch.{rest}"
+            return Step("red", "result", f"{self.open} open, {self.patched} with a checked patch.{rest}")
         if self.patched:
-            return "blue", f"Every hole that was found has a checked patch: apply it and test.{rest}"
-        return "draw", f"Red found no way in this time. That is not proof that there is none.{rest}"
-
-
-def _weapon(f) -> str:
-    return "atom" if f.quantum else "key" if f.rule.startswith("SEC-") or f.cwe in {"CWE-798", "CWE-321", "CWE-312"} else "bomb"
+            return Step("blue", "result", f"Everything that was found has a checked patch. Apply it and test.{rest}")
+        return Step("", "result", f"Nothing found this time. That is not proof that there is nothing.{rest}")
 
 
 def tell(state: dict, project: str) -> Story:
@@ -67,9 +79,9 @@ def tell(state: dict, project: str) -> Story:
     for (priority, _, done, disputed), group in rows.items():
         first, more = group[0], len(group) - 1
         where = f"{first.file}:{first.line}" + (f" and {more} more" if more else "")
-        answer = ("Patch ready, and checked again: see changes.patch." if done else "A skeptic doubts it, but could not rule it out. Review it by hand." if disputed
+        answer = ("Patch ready and checked again: changes.patch" if done else "A skeptic doubts it, but could not rule it out. Review it by hand." if disputed
                   else first.remediation or "No automatic patch: see the report.")
-        acts.append((priority, done, Duel(_weapon(first), "patched" if done else "open", clean(f"{first.title} · {where}", 110), clean(answer, 150), len(group))))
+        acts.append((priority, done, Duel("patched" if done else "open", clean(f"{first.title} · {where}", 110), clean(answer, 150), len(group))))
     by_package: dict[str, list] = {}
     for c in state.get("cves", []):
         by_package.setdefault(c.package, []).append(c)
@@ -77,10 +89,10 @@ def tell(state: dict, project: str) -> Story:
         worst = min(group, key=lambda c: c.priority)
         name = clean(f"{package} {worst.installed_version}", 60)
         red = f"{name} is a malicious package" if worst.malicious else f"{name}: {count(len(group), 'known vulnerability', 'known vulnerabilities')}, such as {worst.cve}" + (", used in real attacks" if any(c.in_kev for c in group) else "")
-        acts.append((worst.priority, False, Duel("parcel", "open", clean(red, 110), clean(worst.remediation or "No fixed version yet: see the report.", 150), len(group))))
+        acts.append((worst.priority, False, Duel("open", clean(red, 110), clean(worst.remediation or "No fixed version yet: see the report.", 150), len(group))))
     for r in state.get("rejected", []):
         if r.reason.startswith("refuted by the skeptic") or r.reason == "the quoted line does not exist in the file":
-            acts.append(("P9", True, Duel("bomb", "dud", clean(f"{r.what} · {r.where}", 110), clean(r.reason[:1].upper() + r.reason[1:], 150))))
+            acts.append(("P9", True, Duel("dud", clean(f"{r.what} · {r.where}", 110), clean(r.reason[:1].upper() + r.reason[1:], 150))))
     tally = Counter()
     for _, _, duel in acts:
         tally[duel.outcome] += duel.times
@@ -94,21 +106,38 @@ def tell(state: dict, project: str) -> Story:
     return story
 
 
-_DOING = {
-    "recon": "mapped the project", "rules": "threw the rule book at every file", "infrastructure": "walked around the walls: containers and networks", "intelligence": "read today's list of known vulnerabilities",
-    "make_plan": "built the teams", "dependencies": "shook the packages", "specialist": "sent in a specialist", "investigator": "followed a trail between files", "skeptic": "tried to prove red wrong",
-    "consolidate": "put the clues together", "prioritize": "sorted them by real risk", "fixer": "wrote a patch", "validate": "checked the patches again", "write_report": "wrote it all down",
+_AGENTS = {  # name on the screen, team, and what it does
+    "recon": ("recon", "red", "reading the project"), "rules": ("rules", "red", "checking every file"), "infrastructure": ("network", "red", "mapping containers and what each one can reach"),
+    "intelligence": ("intel", "blue", "updating the lists of known vulnerabilities"), "make_plan": ("planner", "blue", "choosing the team"), "dependencies": ("supply chain", "red", "ranking vulnerable packages"),
+    "specialist": ("specialist", "red", "reading"), "consolidate": ("consolidate", "blue", "joining the signals"), "investigator": ("investigator", "red", "following a trail"),
+    "skeptic": ("skeptic", "blue", "trying to refute"), "prioritize": ("priority", "blue", "ranking by real risk"), "fixer": ("fixer", "blue", "writing a patch"),
+    "validate": ("validator", "blue", "scanning each patch again"), "write_report": ("report", "blue", "writing it down"),
 }
-_BLUE = {"infrastructure", "intelligence", "skeptic", "prioritize", "fixer", "validate", "write_report"}
 
 
-def narrate(node: str, update: dict) -> tuple[str, str]:
-    """(team, sentence) for each step that the swarm finishes, while the audit runs."""
-    team, text = "blue" if node in _BLUE else "red", _DOING.get(node, node)
-    if node == "recon" and update.get("files") is not None:
-        text += f": {count(len(update['files']), 'file')}"
-    elif node == "intelligence" and update.get("known"):
-        text += f": {count(update['known'].packages, 'package')} compared"
-    elif update.get("raw"):
-        text += f": {count(len(update['raw']), 'clue')}"
-    return team, clean(text)
+def started(name: str, given: dict) -> Step:
+    """What an agent was given when it started."""
+    label, team, text = _AGENTS.get(name, (name, "", ""))
+    if name == "specialist":
+        label, text = given["shard"].agent, f"reading {given['shard'].label}"
+    elif name == "investigator":
+        text = given["lead"].title
+    elif name in ("skeptic", "fixer") and (batch := given.get("batch")):
+        text = f"{text}{' for' if name == 'fixer' else ''} {batch[0].title} · {batch[0].file}:{batch[0].line}" + (f" and {len(batch) - 1} more" if len(batch) > 1 else "")
+    return Step(team, clean(label, 16), clean(text), running=True)
+
+
+def finished(step: Step, name: str, result: dict) -> Step:
+    """The same line, with what came out of it."""
+    said = {
+        "recon": lambda: count(len(result["files"]), "file"), "infrastructure": lambda: count(len(result["topology"].workloads), "service"),
+        "intelligence": lambda: f"{count(result['known'].packages, 'package')} compared, {count(len(result['known'].findings), 'known vulnerability', 'known vulnerabilities')}",
+        "make_plan": lambda: count(len(result["shards"]), "specialist") if result["shards"] else "rules only, no model", "consolidate": lambda: count(len(result["findings"]), "finding"),
+        "dependencies": lambda: f"{len(result['cves'])} ranked", "skeptic": lambda: f"{sum(v[1] == 'refuted' for v in result['verdicts'])} refuted of {len(result['verdicts'])}",
+        "validate": lambda: f"{count(len(result['edits']), 'patch', 'patches')} held", "write_report": lambda: "done", "prioritize": lambda: "done",
+    }
+    try:
+        text = said[name]()
+    except (KeyError, TypeError, AttributeError):  # a step without that result, or one that failed: its gap is in the report
+        text = count(len(result["raw"]), "signal") if "raw" in result else "not completed" if result.get("gaps") else "done"
+    return replace(step, more=clean(text), running=False)

@@ -592,10 +592,10 @@ def _initial(target: str | Path | None, **options) -> AuditState:
 
 def audit(target: str | Path | None, *, systems: list[Target] | None = None, sudo: bool = False, connect: bool = False, offline: bool = False,
           trivy_json: str | None = None, top: int = 20, max_llm: int = 60, concurrency: int | None = None, mosca: Mosca | None = None,
-          fix: bool = False, open_pr: bool = False, test_cmd: str | None = None, results: str | Path | None = None, host: HostLLM | None = None, watch: Callable[[str, dict], None] | None = None) -> AuditState | None:
+          fix: bool = False, open_pr: bool = False, test_cmd: str | None = None, results: str | Path | None = None, host: HostLLM | None = None, watch: Callable[[dict], None] | None = None) -> AuditState | None:
     """Audits a repository, live systems, or both together. With `host`, returns None if there are questions left to answer.
 
-    `watch` is called with the name and the result of each step as it finishes."""
+    `watch` is called when each agent starts (`id`, `name`, `input`) and when it finishes (`id`, `name`, `result`)."""
     state = _initial(target, systems=systems or [], sudo=sudo, connect=connect, offline=offline, trivy_json=trivy_json, top=top, max_llm=max_llm,
                      mosca=mosca or Mosca(), fix=fix, open_pr=open_pr, test_cmd=test_cmd, results=str(results) if results else None)
     # The number of agents at once is limited by whoever launches it; otherwise by the largest team, because the size is not known yet.
@@ -603,12 +603,11 @@ def audit(target: str | Path | None, *, systems: list[Target] | None = None, sud
     if host is None and watch is None:
         return swarm.invoke(state, config)
     if host is None:
-        for mode, chunk in swarm.stream(state, config, stream_mode=["updates", "values"]):
+        for mode, chunk in swarm.stream(state, config, stream_mode=["tasks", "values"]):
             if mode == "values":
                 state = chunk
             else:
-                for node, update in chunk.items():
-                    watch(node, update if isinstance(update, dict) else {})
+                watch(chunk)
         return state
     with answering_with(host):
         # It stops at the first step with questions: the following ones depend on the answers.

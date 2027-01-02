@@ -9,7 +9,7 @@ import typer
 from .story import clean, tell
 from .terminal import replay
 
-_HELP = "number: details · more: the whole list · patch: the changes · fight: play it again · again: check again · quit"
+_HELP = "number: details · more: the whole list · patch: the changes · replay: the fight · again: check again · quit"
 _COLOURS = {"P1": typer.colors.RED, "P2": typer.colors.YELLOW}
 
 
@@ -46,7 +46,7 @@ def talk(state: dict, project: str, out_dir: Path) -> bool:
             return False
         if order == "again":
             return True
-        if order == "fight":
+        if order == "replay":
             replay(tell(state, project))
         elif order == "more":
             _list(rows, len(rows))

@@ -1,8 +1,10 @@
 # CentinelAgents
 
-![Two pixel-art crows in a terminal. The red one throws what the audit found at a nest, and the blue one stops what has a checked patch](docs/crows.gif)
+![A terminal. In a corner, two small black ravens, one with a red eye and one with a blue eye, fight over an egg in front of the moon. Below, a line for each agent with what it is doing and what it found](docs/ravens.gif)
 
-**Open a folder, type `centinel`, and watch red and blue fight over your code.** The red crow throws each flaw that was found. The blue one stops it only if there is a patch that was checked again. What gets through cracks the egg, and the egg is your code.
+**`cd` into any project. Type `centinel`. See every agent at work, and what they find.**
+
+The egg is your code. For each flaw that was found, the red raven flies at it and the blue one goes out to meet it. Blue only wins if there is a patch that was checked again. What stays open cracks the egg.
 
 **An open-source security auditor made of AI agents.** It reads your code, your infrastructure and your servers, finds vulnerabilities, checks its own conclusions, proposes changes that have already been verified, and prepares the **migration to post-quantum cryptography**.
 
@@ -41,17 +43,17 @@ cd my-project
 centinel                                                               # without a model it is free, and no code leaves your machine
 ```
 
-It checks the folder where you are, without changing your code, and stays open so that you can ask about each finding: type its number, `patch` to see the changes, `fight` to play it again or `again` after fixing something. To try it on something that is broken on purpose, use [`examples/leaky-nest`](examples/leaky-nest).
+It checks the folder where you are, without changing your code, and stays open so that you can ask about each finding: type its number, `patch` to see the changes, `replay` to see the fight again or `again` after fixing something. To try it on something that is broken on purpose, use [`examples/vulnerable-shop`](examples/vulnerable-shop).
 
-**The fight is the audit, not a decoration.** Every throw is a line of `findings.json`, and the score counts all of them even when only the worst seven are shown. But it is a picture of the results: nobody attacks your code. If red finds no way in, it says that this is not proof that there is none.
+**What you see is the audit, not a decoration.** Each line is an agent that is really running, with what it was given and what came out. Every flight is a finding of `findings.json`, and the score counts all of them even when only the worst seven are shown. But it is a picture of the results: nobody attacks your code. If nothing is found, it says that this is not proof that there is nothing.
 
-The crows only come out when a person is looking. In CI, in a pipe, with `NO_COLOR` or in a small window you get plain text and the usual exit codes. `centinel --plain` turns them off, and `CENTINEL_PLAIN=1` does it for good.
+The ravens only come out when a person is looking. In CI, in a pipe, with `NO_COLOR` or in a small window you get plain text and the usual exit codes. `centinel --plain` turns them off, and `CENTINEL_PLAIN=1` does it for good.
 
 The report is in `reports/audit/report.md`. To add the reasoning of a model, [use your coding agent](#with-claude-code-or-codex-without-an-api-key) or [configure one](#choosing-the-model).
 
 | Command | What it does |
 |---|---|
-| `centinel` | Checks the folder where you are, with the crows |
+| `centinel` | Checks the folder where you are, with the ravens |
 | `centinel audit` | The same with all the options: audits the code and infrastructure of a project, and suggests changes |
 | `centinel inspect` | Reviews live Linux servers and Docker containers, and the network between them, without changing anything |
 | `centinel fleet` | Audits many repositories and systems and joins the results |

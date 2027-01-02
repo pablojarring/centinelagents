@@ -1,4 +1,4 @@
-"""Draws the frames in the terminal, in the middle of the text: each character is two pixels, one above the other."""
+"""Draws the frames in the terminal, in the middle of the text: each character is four dots, in two colours."""
 
 from __future__ import annotations
 
@@ -10,77 +10,122 @@ import shutil
 import sys
 import threading
 import time
-import unicodedata
 from collections.abc import Callable
 from functools import lru_cache
 
-from .art import HEIGHT, WIDTH, sprite
+from rich.cells import cell_len, set_cell_size
+
+from .. import __version__
+from .art import EYES, FLASH, GLOW, HEIGHT, backdrop, noise, sprite
 from .stage import FPS, Frame, perform, prowl
-from .story import Story, narrate
+from .story import Step, Story, finished, started
 
 _END = "\x1b[0m"
+NAMES = 15  # room for the name of each agent
 
 
-def paint(frame: Frame) -> list[list[str | None]]:
-    """The pixels of the stage. None is the background of the terminal."""
-    picture: list[list[str | None]] = [[None] * WIDTH for _ in range(HEIGHT)]
-    for name, left, feet, flipped in frame.figures:
-        rows = sprite(name)
-        for y, row in enumerate(rows, feet - len(rows)):
-            for x, colour in enumerate(reversed(row) if flipped else row, left):
-                if colour and 0 <= x < WIDTH and 0 <= y < HEIGHT:
-                    picture[y][x] = colour
+def paint(frame: Frame, scale: float = .5) -> list[list[str]]:
+    """The colour of each dot."""
+    picture = [list(row) for row in backdrop(scale)]
+    wide, high = len(picture[0]), len(picture)
+    for figure in frame.figures:
+        left, top, spread = round(figure.x * scale), round(figure.y * scale / 2), figure.spread
+        for x, y, colour in sprite(figure.name, scale, figure.flipped):
+            px, py = left + x, top + y
+            if spread > 0:  # it comes apart
+                if noise(x, y, 11) < spread * 1.1 - .1:
+                    continue
+                px += round((noise(x, y, 12) - .5) * 60 * spread * scale)
+                py += round((noise(x, y, 13) - .6) * 24 * spread * scale)
+            if 0 <= px < wide and 0 <= py < high:
+                picture[py][px] = colour
+    for x, y in frame.sparks:
+        px, py = round(x * scale), round(y * scale / 2)
+        if 0 <= px < wide and 0 <= py < high:
+            picture[py][px] = GLOW
+    if frame.flash:
+        return [[FLASH.get(colour, colour) for colour in row] for row in picture]
     return picture
 
 
-def shout_at(frame: Frame) -> tuple[int, str]:
-    where, text = frame.shout or (0, "")
-    return max(0, min(WIDTH - len(text), where - len(text) // 2)), text
+@lru_cache(maxsize=65536)
+def _cell(dots: tuple[str, str, str, str]) -> tuple[str, str, str]:
+    """(front, back, character) for the four dots of a character. With more than two colours, the two most different ones stay."""
+    first = dots[0]
+    if dots[1] == first and dots[2] == first and dots[3] == first:
+        return first, first, " "
+    values = {c: [int(c[i:i + 2], 16) for i in (1, 3, 5)] for c in dots}
+
+    def far(a: str, b: str) -> int:
+        return sum((p - q) ** 2 for p, q in zip(values[a], values[b]))
+
+    front, back = max(((a, b) for a in dots for b in dots), key=lambda pair: far(*pair))
+    lit = sum(bit for bit, colour in zip((1, 2, 4, 8), dots) if far(colour, front) < far(colour, back))
+    return front, back, " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█"[lit]
 
 
 def _cut(text: str, width: int) -> str:
     """To the cells that it takes on the screen: some letters take two, and a line that wraps would break the picture."""
-    used = 0
-    for i, c in enumerate(text):
-        used += 2 if unicodedata.east_asian_width(c) in "WF" else 1
-        if used > width:
-            return text[:max(0, i - 2)] + "…"
-    return text
+    return text if cell_len(text) <= width else set_cell_size(text, max(0, width - 1)).rstrip() + "…"
 
 
 class Terminal:
-    def __init__(self, out=None, columns: int | None = None, full_colour: bool | None = None):
+    def __init__(self, out=None, size: tuple[int, int] | None = None, full_colour: bool | None = None, about: tuple[str, ...] = ()):
+        self.about = about  # beside the picture
         self.out = out or sys.stdout
-        self.columns = columns or shutil.get_terminal_size().columns
+        self.columns, lines = size or shutil.get_terminal_size()
+        self.rows = 10 if lines >= 34 else 8  # small: the work of the agents is what matters
+        self.scale = self.rows * 4 / HEIGHT
+        self.room = min(18, lines - self.rows - 5)  # lines for what the agents do
         self.full = full_colour if full_colour is not None else os.getenv("COLORTERM", "") in {"truecolor", "24bit"} or "WT_SESSION" in os.environ
         self.shown: list[str] = []
         self.code = lru_cache(maxsize=None)(self._code)
 
     def _code(self, colour: str, back: bool = False) -> str:
-        r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+        r, g, b = rgb = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
         kind = 48 if back else 38
-        return f"\x1b[{kind};2;{r};{g};{b}m" if self.full else f"\x1b[{kind};5;{16 + 36 * round(r / 51) + 6 * round(g / 51) + round(b / 51)}m"
+        if self.full:
+            return f"\x1b[{kind};2;{r};{g};{b}m"
+        levels = (0, 95, 135, 175, 215, 255)
+        cube = [min(range(6), key=lambda i, v=v: abs(levels[i] - v)) for v in rgb]
+        grey = max(0, min(23, round((sum(rgb) / 3 - 8) / 10)))
+        far = [sum((a - b) ** 2 for a, b in zip(rgb, other)) for other in ([levels[i] for i in cube], [8 + 10 * grey] * 3)]
+        return f"\x1b[{kind};5;{16 + 36 * cube[0] + 6 * cube[1] + cube[2] if far[0] <= far[1] else 232 + grey}m"
+
+    def scene(self, frame: Frame) -> list[str]:
+        picture, out = paint(frame, self.scale), []
+        for upper, lower in zip(picture[::2], picture[1::2]):
+            line, front, back = ["  "], "", ""
+            for dots in zip(upper[::2], upper[1::2], lower[::2], lower[1::2]):
+                new_front, new_back, letter = _cell(dots)
+                if new_back != back:
+                    line.append(self.code(new_back, True))
+                    back = new_back
+                if letter != " " and new_front != front:
+                    line.append(self.code(new_front))
+                    front = new_front
+                line.append(letter)
+            out.append("".join(line) + _END)
+        return out
+
+    def _step(self, step: Step, beat: int) -> str:
+        colour = self.code(EYES[step.team]) if step.team else ""
+        mark = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[beat % 10] if step.running else "●"
+        room = self.columns - NAMES - 6
+        text = _cut(step.text, room)
+        more = _cut(step.more, room - cell_len(text) - 2) if step.more and room - cell_len(text) > 12 else ""
+        return f"  {colour}{mark}{_END} {step.label:<{NAMES}} {text}" + (f"  \x1b[2m{more}{_END}" if more else "")
 
     def lines(self, frame: Frame, hint: str = "") -> list[str]:
-        picture, out = paint(frame), []
-        for y in range(0, HEIGHT, 2):
-            line = ["  "]
-            for top, bottom in zip(picture[y], picture[y + 1]):
-                if not top and not bottom:
-                    line.append(" ")
-                elif not bottom or top == bottom:
-                    line.append(self.code(top) + ("█" if bottom else "▀") + _END)
-                elif not top:
-                    line.append(self.code(bottom) + "▄" + _END)
-                else:
-                    line.append(self.code(top) + self.code(bottom, True) + "▀" + _END)
-            out.append("".join(line).rstrip())
-        start, text = shout_at(frame)
-        out.insert(0, f"  {' ' * start}\x1b[1m{text}{_END}" if text else "")
-        red, blue, room = self.code("#e5484d"), self.code("#4c8dff"), self.columns - 11
-        got_in, patched, duds = frame.score
-        score = f"  {red}{got_in} in{_END} · {blue}{patched} patched{_END} · {duds} duds" if any(frame.score) else ""
-        return [*out, "", f"  {red}● red{_END}   {_cut(frame.red, room)}", f"  {blue}● blue{_END}  {_cut(frame.blue, room)}", "", score + (f"{'   ' if score else '  '}\x1b[2m{hint}{_END}" if hint else "")]
+        self.beat = getattr(self, "beat", 0) + 1
+        # When there are more than fit, the ones that are running stay and the oldest leave.
+        log = sorted(frame.log, key=lambda step: step.running)[-self.room:]
+        steps = [self._step(step, self.beat // 2) for step in log]
+        found, patched, duds = frame.score
+        score = [f"{self.code(EYES['red'])}{found} open{_END}", f"{self.code(EYES['blue'])}{patched} patched{_END}", f"{duds} refuted"] if any(frame.score) else []
+        said = ["", "\x1b[1mcentinel\x1b[0m " + __version__, *(f"\x1b[2m{_cut(text, self.columns - self.rows * 4 - 6)}{_END}" for text in self.about), "", *score]
+        scene = [f"{line}  {text}" for line, text in zip(self.scene(frame), said + [""] * self.rows)]
+        return [*scene, "", *steps, *[""] * (self.room - len(steps)), "", f"  \x1b[2m{hint}{_END}" if hint else ""]
 
     def draw(self, frame: Frame, hint: str = "ctrl+c to skip") -> None:
         lines = self.lines(frame, hint)
@@ -108,7 +153,7 @@ def possible(out=None) -> bool:
     if os.getenv("CI") or os.getenv("NO_COLOR") or os.getenv("CENTINEL_PLAIN") or os.getenv("TERM", "dumb") == "dumb" or not out.isatty():
         return False
     size = shutil.get_terminal_size()
-    return "utf" in (getattr(out, "encoding", "") or "").lower() and size.columns >= WIDTH + 4 and size.lines >= 20
+    return "utf" in (getattr(out, "encoding", "") or "").lower() and size.columns >= 60 and size.lines >= 24
 
 
 def _play(screen: Terminal, story: Story) -> None:
@@ -128,31 +173,39 @@ def _play(screen: Terminal, story: Story) -> None:
 
 
 
-def watch(work: Callable[[Callable], dict], tell: Callable[[dict], Story], greeting: str) -> dict:
-    """Runs the audit while the crows prowl, and then the fight with its result. Returns what `work` returned."""
+def watch(work: Callable[[Callable], dict], tell: Callable[[dict], Story], about: tuple[str, ...] = ()) -> dict:
+    """Runs the audit showing what each agent does, and then the fight with its result. Returns what `work` returned."""
     news: queue.SimpleQueue = queue.SimpleQueue()
     result: dict = {}
 
     def run() -> None:
         try:
-            result["state"] = work(lambda node, update: news.put(narrate(node, update)))
+            result["state"] = work(news.put)
         except BaseException as exc:  # it is raised again in the main thread
             result["error"] = exc
 
-    thread, noise = threading.Thread(target=run, daemon=True), io.StringIO()  # a warning of some library would break the picture: it is kept for the end
-    with Terminal() as screen, contextlib.redirect_stderr(noise):
+    thread, noise_ = threading.Thread(target=run, daemon=True), io.StringIO()  # a warning of some library would break the picture: it is kept for the end
+    with Terminal(about=about) as screen, contextlib.redirect_stderr(noise_):
         thread.start()
-        said, start = {"red": "Let me find a way in…", "blue": greeting}, time.monotonic()
-        while thread.is_alive() or time.monotonic() - start < 1.2:
-            while not news.empty():
-                team, text = news.get()
-                said[team] = text[:1].upper() + text[1:]
-            screen.draw(prowl(time.monotonic() - start, said["red"], said["blue"]), "ctrl+c to stop")
+        steps: dict[str, Step] = {}
+        start, frames = time.monotonic(), 0
+        while thread.is_alive() or not news.empty():
+            # One piece of news in each frame: without a model everything happens in an instant, and nobody could read it.
+            if not news.empty() and (frames % 2 == 0 or news.qsize() > 30):
+                event = news.get()
+                if "input" in event:
+                    steps[event["id"]] = started(event["name"], event["input"])
+                elif event["id"] in steps:
+                    steps[event["id"]] = finished(steps[event["id"]], event["name"], event.get("result") or {})
+            frame = prowl(time.monotonic() - start)
+            frame.log = list(steps.values())
+            screen.draw(frame, "ctrl+c to stop")
+            frames += 1
             time.sleep(1 / FPS)
         thread.join()
         if "error" not in result:
             _play(screen, tell(result["state"]))
-    sys.stderr.write(noise.getvalue())
+    sys.stderr.write(noise_.getvalue())
     if "error" in result:
         raise result["error"]
     return result["state"]

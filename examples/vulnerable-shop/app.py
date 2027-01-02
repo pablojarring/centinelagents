@@ -1,4 +1,4 @@
-"""A small shop that lets everybody in. Every flaw here is on purpose: do not publish it."""
+"""A small shop that lets everybody in. Every flaw here is on purpose: do not run it on a network."""
 
 import hashlib
 import sqlite3

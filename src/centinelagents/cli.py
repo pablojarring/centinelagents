@@ -19,12 +19,12 @@ from .scanner import ScannerError
 app = typer.Typer(help="CentinelAgents: AI agents that audit code and triage vulnerabilities.", invoke_without_command=True)
 
 
-_PLAIN = typer.Option(False, "--plain", help="Only text, without the crows. It is automatic in CI and in pipes.")
+_PLAIN = typer.Option(False, "--plain", help="Only text, without the ravens. It is automatic in CI and in pipes.")
 
 
 @app.callback()
 def main(ctx: typer.Context, plain: bool = _PLAIN) -> None:
-    """Checks the folder you are in for flaws, while two crows, red and blue, fight over what it finds.
+    """Checks the folder you are in for flaws, while two ravens, red and blue, fight over what it finds.
 
     It reads your code and does not change it. The results are left in reports/audit/.
     """
@@ -199,15 +199,14 @@ def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, 
 
 
 def _watch(work, project: str) -> dict:
-    """The audit with the crows on the screen."""
+    """The audit with the ravens on the screen."""
     from .crows.story import clean, tell
     from .crows.terminal import watch
 
     config = configured()
     greeting = f"The code goes to {clean(config.destination, 70)}, for {clean(config.model, 40)}." if config else "Rules only: no code leaves this machine."
-    typer.echo(greeting)  # it stays in the history of the terminal when the crows leave
     try:
-        return watch(work, lambda state: tell(state, project), greeting)
+        return watch(work, lambda state: tell(state, project), (clean(project, 60), greeting))
     except KeyboardInterrupt:
         typer.echo("Stopped. This audit was not saved.")
         sys.stdout.flush()
