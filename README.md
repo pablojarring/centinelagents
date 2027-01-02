@@ -1,5 +1,9 @@
 # CentinelAgents
 
+![Two pixel-art crows in a terminal. The red one throws what the audit found at a nest, and the blue one stops what has a checked patch](docs/crows.gif)
+
+**Open a folder, type `centinel`, and watch red and blue fight over your code.** The red crow throws each flaw that was found. The blue one stops it only if there is a patch that was checked again. What gets through cracks the egg, and the egg is your code.
+
 **An open-source security auditor made of AI agents.** It reads your code, your infrastructure and your servers, finds vulnerabilities, checks its own conclusions, proposes changes that have already been verified, and prepares the **migration to post-quantum cryptography**.
 
 It works with the coding agent you already use (Claude Code, Codex), with an API key, with a model inside your own network, or without any model.
@@ -33,15 +37,22 @@ The approach is to **join both worlds and trust neither**:
 
 ```bash
 uv tool install git+https://github.com/pablojarring/centinelagents    # or: pipx install, with the same address
-centinel audit ./my-project                                            # rules only: free, and no code leaves your machine
-centinel feed ./my-project                                             # seconds: do today's known vulnerabilities affect it?
+cd my-project
+centinel                                                               # without a model it is free, and no code leaves your machine
 ```
+
+It checks the folder where you are, without changing your code, and stays open so that you can ask about each finding: type its number, `patch` to see the changes, `fight` to play it again or `again` after fixing something. To try it on something that is broken on purpose, use [`examples/leaky-nest`](examples/leaky-nest).
+
+**The fight is the audit, not a decoration.** Every throw is a line of `findings.json`, and the score counts all of them even when only the worst seven are shown. But it is a picture of the results: nobody attacks your code. If red finds no way in, it says that this is not proof that there is none.
+
+The crows only come out when a person is looking. In CI, in a pipe, with `NO_COLOR` or in a small window you get plain text and the usual exit codes. `centinel --plain` turns them off, and `CENTINEL_PLAIN=1` does it for good.
 
 The report is in `reports/audit/report.md`. To add the reasoning of a model, [use your coding agent](#with-claude-code-or-codex-without-an-api-key) or [configure one](#choosing-the-model).
 
 | Command | What it does |
 |---|---|
-| `centinel audit` | Audits the code and infrastructure of a project, and suggests changes |
+| `centinel` | Checks the folder where you are, with the crows |
+| `centinel audit` | The same with all the options: audits the code and infrastructure of a project, and suggests changes |
 | `centinel inspect` | Reviews live Linux servers and Docker containers, and the network between them, without changing anything |
 | `centinel fleet` | Audits many repositories and systems and joins the results |
 | `centinel feed` | Says which packages of a project have known vulnerabilities or are malicious, and what attackers are exploiting now |

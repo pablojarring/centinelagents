@@ -146,7 +146,9 @@ def _is_true(node: ast.expr | None) -> bool:
 
 
 def _strings(node: ast.expr | None) -> list[str]:
-    return [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)] if node else []
+    """In the order in which they are written: `ast.walk` gives the last piece of a concatenation first."""
+    found = [n for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)] if node else []
+    return [n.value for n in sorted(found, key=lambda n: (n.lineno, n.col_offset))]
 
 
 class _Visitor(ast.NodeVisitor):

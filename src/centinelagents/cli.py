@@ -1,8 +1,9 @@
-"""Command-line interface: `centinel audit`, `inspect`, `fleet`, `scan`, `feed`, `plan`, `model`, `access` and `pqc-kit`."""
+"""Command-line interface. Alone, `centinel` opens in the current folder; the rest are `centinel audit`, `inspect`, `fleet`, `scan`, `feed`, `plan`, `model`, `access` and `pqc-kit`."""
 
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -15,12 +16,20 @@ from .llm import ModelError, configured, get_llm, private_only, try_model
 from .report import count
 from .scanner import ScannerError
 
-app = typer.Typer(help="CentinelAgents: AI agents that audit code and triage vulnerabilities.", no_args_is_help=True)
+app = typer.Typer(help="CentinelAgents: AI agents that audit code and triage vulnerabilities.", invoke_without_command=True)
+
+
+_PLAIN = typer.Option(False, "--plain", help="Only text, without the crows. It is automatic in CI and in pipes.")
 
 
 @app.callback()
-def main() -> None:
-    """CentinelAgents."""
+def main(ctx: typer.Context, plain: bool = _PLAIN) -> None:
+    """Checks the folder you are in for flaws, while two crows, red and blue, fight over what it finds.
+
+    It reads your code and does not change it. The results are left in reports/audit/.
+    """
+    if ctx.invoked_subcommand is None:
+        _open(plain)
 
 
 def _check_model(agent: bool = False) -> None:
@@ -119,7 +128,7 @@ def _questions(host) -> None:
     raise typer.Exit(code=3)
 
 
-def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, int, int], agent: bool = False, resume: bool = False, **options) -> None:
+def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, int, int], agent: bool = False, resume: bool = False, show: bool = False, **options) -> dict:
     from .host import HostError, HostLLM
     from .swarm.exporters import to_cbom, to_sarif
     from .swarm.graph import audit as run_audit
@@ -136,7 +145,10 @@ def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, 
             host = HostLLM(out_dir / "agent", resume=resume)
         except HostError as exc:
             raise typer.BadParameter(str(exc), param_hint="--out-dir") from exc
-    state = run_audit(target, mosca=Mosca(*mosca), results=out_dir, host=host, **options)
+    if show:
+        state = _watch(lambda watch: run_audit(target, mosca=Mosca(*mosca), results=out_dir, watch=watch, **options), target.resolve().name)
+    else:
+        state = run_audit(target, mosca=Mosca(*mosca), results=out_dir, host=host, **options)
     if state is None:
         _questions(host)
     if target is None and not state["snapshots"]:
@@ -183,6 +195,51 @@ def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, 
         limit = PRIORITY_ORDER[fail_on]
         if any(PRIORITY_ORDER[x.priority] <= limit for x in [*live, *cves]):
             raise typer.Exit(code=1)
+    return state
+
+
+def _watch(work, project: str) -> dict:
+    """The audit with the crows on the screen."""
+    from .crows.story import clean, tell
+    from .crows.terminal import watch
+
+    config = configured()
+    greeting = f"The code goes to {clean(config.destination, 70)}, for {clean(config.model, 40)}." if config else "Rules only: no code leaves this machine."
+    typer.echo(greeting)  # it stays in the history of the terminal when the crows leave
+    try:
+        return watch(work, lambda state: tell(state, project), greeting)
+    except KeyboardInterrupt:
+        typer.echo("Stopped. This audit was not saved.")
+        sys.stdout.flush()
+        os._exit(130)  # without waiting for the calls to the model that were on their way
+
+
+def _open(plain: bool) -> None:
+    """`centinel` alone: the folder where you are, like opening a coding agent in it."""
+    from .crows.terminal import possible
+
+    here, out_dir = Path.cwd().resolve(), Path("reports/audit")
+    if here in {Path.home().resolve(), Path(here.anchor)}:
+        typer.echo(f"{here} is not a project. Go to the folder you want to check (cd my-project) and run centinel there. For the other commands: centinel --help")
+        raise typer.Exit(code=2)
+    show = possible() and not plain
+    options = dict(systems=[], top=20, max_llm=60)
+    try:
+        state = _review(Path("."), out_dir, "never" if show else "P1", (10, 3, 2035), show=show, **options)
+        if show and sys.stdin.isatty():
+            from .crows.session import talk
+
+            while talk(state, here.name, out_dir):
+                state = _review(Path("."), out_dir, "never", (10, 3, 2035), show=True, **options)
+    except PermissionError as exc:
+        typer.secho(f"The results cannot be written in {exc.filename}. Choose another folder: centinel audit . --out-dir FOLDER", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
+
+
+def _can_show() -> bool:
+    from .crows.terminal import possible
+
+    return possible()
 
 
 @app.command()
@@ -199,6 +256,7 @@ def audit(
     fail_on: str = _FAIL_ON,
     agent: bool = typer.Option(False, "--agent", help="The coding agent that runs this command (Claude Code, Codex…) does the job of the model, without an API key."),
     resume: bool = typer.Option(False, "--continue", help="With --agent: goes on with the answers already written."),
+    plain: bool = _PLAIN,
 ) -> None:
     """Audits all the code and its infrastructure with an agent swarm that adapts to the size of the project."""
     if resume and not agent:
@@ -207,7 +265,7 @@ def audit(
         raise typer.BadParameter("live systems change between steps; review them apart with `centinel inspect`", param_hint="--agent")
     _review(target, out_dir, fail_on, (data_years, migration_years, crqc_year), systems=_targets(system), sudo=sudo, connect=connect, offline=offline,
             trivy_json=str(trivy_json) if trivy_json else None, top=top, max_llm=max_llm, concurrency=concurrency, fix=fix, open_pr=open_pr, test_cmd=test_cmd,
-            agent=agent, resume=resume)
+            agent=agent, resume=resume, show=not (plain or agent) and _can_show())
 
 
 @app.command()
