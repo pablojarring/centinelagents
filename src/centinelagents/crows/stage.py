@@ -1,99 +1,85 @@
-"""The animation: a list of frames, each with what the ravens do and what has happened until then."""
+"""The animation: a list of frames, each with what the crows do and what has happened until then."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from .art import EYES, WIDE, WIDTH
+from .art import WIDE, WIDTH
 from .story import Act, Step, Story
 
 FPS = 12
 HOME = {"red": 0, "blue": WIDTH - WIDE}
-MIDDLE = WIDTH // 2
 
 
 @dataclass(frozen=True)
 class Crow:
     team: str
-    pose: str = "stand"
-    x: int = 0  # steps toward the middle
-    up: int = 0
+    pose: str = "perch"
+    gone: float = 0  # how much of it is loose pixels
 
 
 @dataclass
 class Frame:
     crows: tuple[Crow, Crow] = (Crow("red"), Crow("blue"))
-    dots: list[tuple[int, int, str]] = field(default_factory=list)
     log: list[Step] = field(default_factory=list)
     score: tuple[int, int, int] = (0, 0, 0)  # open, patched, refuted
 
 
-def _hunt(t: float) -> Frame:
-    """Red stalks a bug along the ground and pecks at it. Blue watches, unimpressed."""
-    beat = int(t * 5)
-    bug = MIDDLE - 2 + beat % 3
-    red = Crow("red", "peck", x=3) if beat % 4 == 3 else Crow("red", "strut" if beat % 2 else "stand", x=1 + beat % 3)
-    blue = Crow("blue", "peer" if beat % 4 == 3 else "stand")
-    return Frame((red, blue), [(bug, 11, EYES["red"])] if beat % 4 != 3 else [])
+def _fly(team: str, t: float) -> Crow:
+    """It beats its wings, and leaves some pixels behind."""
+    beat = int(t * FPS)
+    return Crow(team, ("up", "up", "up", "level", "down", "down", "level")[beat % 7], .04 + .02 * (beat % 4))
 
 
-def _cawoff(t: float) -> Frame:
-    """A caw, and an answer. The two try to out-caw each other."""
-    beat = int(t * 3) % 4
-    red = Crow("red", "caw" if beat == 0 else "stand")
-    blue = Crow("blue", "caw" if beat == 2 else "stand")
-    return Frame((red, blue))
+def _together(t: float) -> Frame:
+    return Frame((_fly("red", t), _fly("blue", t + .3)))
 
 
-def _dance(t: float) -> Frame:
-    """They bob to a beat only they can hear."""
-    beat = int(t * 4)
-    pose = ("stand", "hop", "flap", "hop")[beat % 4]
-    up = pose != "stand"
-    off = (beat + 2) % 4
-    return Frame((Crow("red", pose, up=up), Crow("blue", ("stand", "hop", "flap", "hop")[off % 4], up=off in (1, 2, 3) and off != 0)))
+def _argue(t: float) -> Frame:
+    """A caw, and an answer. Each one is sure that it is right."""
+    beat = int(t * 4) % 6
+    return Frame((Crow("red", "caw" if beat in (0, 2) else "perch"), Crow("blue", "caw" if beat in (3, 5) else "perch")))
 
 
-def _strut(t: float) -> Frame:
-    """Blue moonwalks back to its corner; red is into it."""
-    beat = int(t * 5)
-    blue = Crow("blue", "strut" if beat % 2 else "stand", x=max(0, 3 - beat // 3))
-    red = Crow("red", "flap" if beat % 6 == 5 else "peer" if beat % 2 else "stand")
-    return Frame((red, blue))
+def _show_off(t: float) -> Frame:
+    """Red gives it everything. Blue leans in to look, and is not impressed."""
+    return Frame((_fly("red", t), Crow("blue", "peer" if 1 < t < 2.2 else "perch")))
+
+
+def _copy(t: float) -> Frame:
+    """Blue looks away for a moment and then does the same, better."""
+    return Frame((Crow("red", "peer" if int(t * 2) % 2 else "perch"), _fly("blue", t)))
 
 
 def idle(t: float) -> Frame:
-    """What they get up to while the agents work."""
-    return (_hunt, _cawoff, _dance, _strut)[int(t / 3) % 4](t % 3)
+    """What they get up to while the agents work. They arrive as loose pixels."""
+    if t < 1:
+        return Frame((Crow("red", "up", 1 - t), Crow("blue", "up", 1 - t)))
+    t -= 1
+    return (_together, _argue, _show_off, _copy)[int(t / 3) % 4](t % 3)
 
 
 def _react(act: Act, t: float) -> Frame:
     """A short reaction to one result."""
-    early = t < .3
-    if act.outcome == "open":  # red found a way in: it crows about it
-        red = Crow("red", "flap" if early else "caw", x=2, up=early)
-        return Frame((red, Crow("blue", "peer")), [(MIDDLE, 3, EYES["red"])])
+    if act.outcome == "open":  # red found a way in, and everybody has to know
+        return Frame((_fly("red", t) if t < .5 else Crow("red", "caw"), Crow("blue", "peer")))
     if act.outcome == "patched":  # blue has it handled, and knows it
-        return Frame((Crow("red", "stand"), Crow("blue", "hop" if early else "shades", up=early)))
-    return Frame((Crow("red", "peer"), Crow("blue", "peer")))  # it was nothing: a shrug
+        return Frame((Crow("red"), Crow("blue", "perch" if t < .2 else "shades")))
+    return Frame((Crow("red", "perch", min(1, t * 1.4)), Crow("blue")))  # it was nothing: what red found falls apart, and red with it
 
 
 def perform(story: Story) -> Iterator[Frame]:
     """The results, one at a time."""
     score, log = (0, 0, 0), []
     for act in story.acts:
-        for i in range(int(FPS * .5)):  # red searches
-            frame = Frame((Crow("red", "peck" if i // 2 % 2 else "stand", x=1), Crow("blue", "stand")))
-            frame.log, frame.score = [*log, act.step(False)], score
-            yield frame
+        for i in range(FPS // 2):  # red shows what it found
+            yield Frame((Crow("red", "peer" if i < 3 else "perch"), Crow("blue")), [*log, act.step(False)], score)
         score = tuple(n + act.times * (act.outcome == outcome) for n, outcome in zip(score, ("open", "patched", "dud")))
         log.append(act.step(True))
-        for i in range(int(FPS * .9)):
+        for i in range(FPS):
             frame = _react(act, i / FPS)
             frame.log, frame.score = list(log), score
             yield frame
-    win = story.patched and not story.open  # everything that was found has a checked patch
-    for i in range(FPS + 1):
-        pose = "shades" if win else "peer" if i % 6 in (2, 3) else "stand"
-        yield Frame((Crow("red", "stand" if win else pose), Crow("blue", pose)), log=[*log, story.ending()], score=(story.open, story.patched, story.duds))
+    pose = "shades" if story.patched and not story.open else "perch"  # everything that was found has a checked patch
+    yield Frame((Crow("red", pose), Crow("blue", pose)), [*log, story.ending()], (story.open, story.patched, story.duds))

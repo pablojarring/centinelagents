@@ -8,15 +8,17 @@ import os
 import queue
 import shutil
 import sys
+import textwrap
 import threading
 import time
 from collections.abc import Callable
 from functools import lru_cache
+from itertools import zip_longest
 
 from rich.cells import cell_len, set_cell_size
 
 from .. import __version__
-from .art import EYES, HEIGHT, WIDTH, sprite
+from .art import EYES, HEIGHT, INK, WIDTH, sprite
 from .stage import FPS, HOME, Frame, idle, perform
 from .story import Step, Story, finished, started
 
@@ -27,10 +29,9 @@ NAMES = 15  # room for the name of each agent
 def paint(frame: Frame) -> list[list[str]]:
     """The colour of each pixel. Empty is the background of the terminal."""
     picture = [[""] * WIDTH for _ in range(HEIGHT)]
-    dots = [(x + HOME[crow.team] + (crow.x if crow.team == "red" else -crow.x), y - crow.up, colour) for crow in frame.crows for x, y, colour in sprite(crow.team, crow.pose)]
-    for x, y, colour in [*dots, *frame.dots]:
-        if 0 <= x < WIDTH and 0 <= y < HEIGHT:
-            picture[y][x] = colour
+    for crow in frame.crows:
+        for x, y, colour in sprite(crow.team, crow.pose, crow.gone):
+            picture[y][x + HOME[crow.team]] = colour
     return picture
 
 
@@ -50,6 +51,8 @@ class Terminal:
         self.code = lru_cache(maxsize=None)(self._code)
 
     def _code(self, colour: str, back: bool = False) -> str:
+        if colour == INK:
+            return ""
         r, g, b = rgb = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
         kind = 48 if back else 38
         if self.full:
@@ -67,8 +70,9 @@ class Terminal:
             for above, below in zip(upper, lower):
                 if not above and not below:
                     line += " "
-                elif above and below and above != below:
-                    line += f"{self.code(above)}{self.code(below, True)}▀{_END}"
+                elif above and below and above != below:  # the ink has no number, so it can only be the letter and not what is behind
+                    letter, behind, half = (below, above, "▄") if below == INK else (above, below, "▀")
+                    line += f"{self.code(letter)}{self.code(behind, True)}{half}{_END}"
                 else:
                     line += f"{self.code(above or below)}{'█' if above == below else '▀' if above else '▄'}{_END}"
             out.append(line)
@@ -92,8 +96,9 @@ class Terminal:
         room = self.columns - WIDTH - 4
         if cell_len(f"{found} open  {patched} patched  {duds} refuted") > room:
             score.pop()
-        said = ["\x1b[1mcentinel\x1b[0m " + __version__, *(f"\x1b[2m{_cut(text, room)}{_END}" for text in self.about), *[""] * (2 - len(self.about)), "  ".join(score) if any(frame.score) else ""]
-        scene = [f"{line}  {text}" for line, text in zip(self.scene(frame), said + [""] * HEIGHT)]
+        about = [_cut(line, room) for text in self.about for line in textwrap.wrap(text, room)][:HEIGHT // 2 - 4]
+        said = ["", "\x1b[1mcentinel\x1b[0m " + __version__, *(f"\x1b[2m{line}{_END}" for line in about), "", "  ".join(score) if any(frame.score) else ""]
+        scene = [f"{line}  {text}" for line, text in zip_longest(self.scene(frame), said, fillvalue="")]
         return [*scene, "", *steps, *[""] * (self.room - len(steps)), "", f"  \x1b[2m{hint}{_END}" if hint else ""]
 
     def draw(self, frame: Frame, hint: str = "ctrl+c to skip") -> None:
@@ -122,7 +127,7 @@ def possible(out=None) -> bool:
     if os.getenv("CI") or os.getenv("NO_COLOR") or os.getenv("CENTINEL_PLAIN") or os.getenv("TERM", "dumb") == "dumb" or not out.isatty():
         return False
     size = shutil.get_terminal_size()
-    return "utf" in (getattr(out, "encoding", "") or "").lower() and size.columns >= 60 and size.lines >= 24
+    return "utf" in (getattr(out, "encoding", "") or "").lower() and size.columns >= 70 and size.lines >= 24
 
 
 def _play(screen: Terminal, story: Story) -> None:

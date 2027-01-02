@@ -111,7 +111,7 @@ def test_names_from_the_code_cannot_give_orders_to_the_terminal():
     assert "owned\x07" not in out.getvalue() and "\x1b[2J" not in out.getvalue() and "\u202e" not in out.getvalue()
 
 
-@pytest.mark.parametrize("size", [(62, 24), (80, 24), (110, 42), (200, 60)])
+@pytest.mark.parametrize("size", [(70, 24), (80, 24), (110, 42), (200, 60)])
 def test_every_frame_fits_in_its_place(size):
     story = Story("shop", 2, [Act(o, "r" * 200, "漢" * 200, 3) for o in ("open", "patched", "dud")], 9, 9, 9)
     screen = terminal.Terminal(io.StringIO(), size, False, ("漢" * 200, "y" * 200))
@@ -139,22 +139,31 @@ def everything():
     return [*(stage.idle(t / 12) for t in range(12 * 21)), *stage.perform(story), *stage.perform(Story("x", 1, patched=1))]
 
 
-def test_the_crows_are_small_dark_and_never_leave_the_scene():
+def test_the_crows_have_one_colour_and_an_eye_and_never_leave_the_scene():
+    for pose in art.POSES.values():
+        assert [len(row) for row in pose.split()] == [art.WIDE] * art.HEIGHT
     poses = set()
     for frame in everything():
         picture = terminal.paint(frame)
-        assert len(picture) == art.HEIGHT == 12 and {len(row) for row in picture} == {art.WIDTH}
-        for crow in frame.crows:
-            poses.add(crow.pose)
-            own = {colour for _, _, colour in art.sprite(crow.team, crow.pose)}
-            assert {art.BODY, art.EDGE, art.BEAK} <= own <= {art.BODY, art.EDGE, art.BEAK, art.EYES[crow.team]}
+        assert len(picture) == art.HEIGHT and {len(row) for row in picture} == {art.WIDTH}
+        poses |= {crow.pose for crow in frame.crows}
     assert poses == set(art.POSES)  # and no drawing is left unused
+    for team, pose in ((team, pose) for team in art.EYES for pose in poses):
+        colours = [colour for _, _, colour in art.sprite(team, pose)]
+        assert set(colours) == {art.INK, art.EYES[team]} and (colours.count(art.EYES[team]) == 1 or pose == "shades")
 
 
 def test_they_do_not_step_on_each_other():
     for frame in everything():
-        red, blue = ({(x + stage.HOME[c.team] + (c.x if c.team == "red" else -c.x), y + 1 - c.up) for x, y, _ in art.sprite(c.team, c.pose)} for c in frame.crows)
+        red, blue = ({(x + stage.HOME[c.team], y) for x, y, _ in art.sprite(c.team, c.pose, c.gone)} for c in frame.crows)
         assert not red & blue
+
+
+def test_a_crow_comes_apart_little_by_little():
+    whole, half, none = (len(art.sprite("red", "up", gone)) for gone in (0, .5, 1))
+    assert whole > half > none == 0
+    assert set(art.sprite("red", "up", .2)) - set(art.sprite("red", "up"))  # the loose pixels are seen in the air
+    assert set(art.sprite("red", "up")) - set(art.sprite("red", "up", .2)) < {p for p in art.sprite("red", "up") if p[0] < art.WIDE / 2}  # only from the tail
 
 
 def test_blue_only_wears_sunglasses_for_a_checked_patch():
@@ -162,15 +171,19 @@ def test_blue_only_wears_sunglasses_for_a_checked_patch():
         frames = list(stage.perform(Story("x", 1, [Act(outcome, "a", "b")], open=int(outcome == "open"), patched=int(outcome == "patched"), duds=int(outcome == "dud"))))
         assert any(crow.pose == "shades" for frame in frames for crow in frame.crows) is (outcome == "patched")
     *_, last = stage.perform(Story("x", 1, patched=1, open=1))
-    assert {crow.pose for crow in last.crows} == {"stand"}  # no party while something is open
+    assert {crow.pose for crow in last.crows} == {"perch"}  # no party while something is open
 
 
-@pytest.mark.parametrize("above, below, letter", [("", "", " "), (art.BODY, "", "▀"), ("", art.BODY, "▄"), (art.BODY, art.BODY, "█"), (art.BODY, art.BEAK, "▀")])
+EYE = art.EYES["red"]
+
+
+@pytest.mark.parametrize("above, below, letter", [("", "", " "), (art.INK, "", "▀"), ("", art.INK, "▄"), (art.INK, art.INK, "█"), (art.INK, EYE, "▀"), (EYE, art.INK, "▄")])
 def test_two_pixels_in_each_character(monkeypatch, above, below, letter):
     monkeypatch.setattr(terminal, "paint", lambda _: [[above], [below]])
     (line,) = terminal.Terminal(io.StringIO(), (80, 24), True).scene(stage.Frame())
     assert re.sub(r"\x1b\[[0-9;]*m", "", line) == "  " + letter
     assert ("48;2" in line) is (bool(above and below) and above != below)  # the rest is the background of the terminal
+    assert "38;" not in line  # the crow has the colour of the text, so it is seen on a dark and on a light terminal
 
 
 def test_it_only_redraws_what_changed():
@@ -194,7 +207,7 @@ def test_when_the_crows_come_out(monkeypatch, name, value):
     screen = SimpleNamespace(isatty=lambda: True, encoding="utf-8")
     assert terminal.possible(screen) is (name is None)
     assert not terminal.possible(SimpleNamespace(isatty=lambda: False, encoding="utf-8"))
-    monkeypatch.setattr(terminal.shutil, "get_terminal_size", lambda: os.terminal_size((50, 40)))
+    monkeypatch.setattr(terminal.shutil, "get_terminal_size", lambda: os.terminal_size((69, 40)))
     assert not terminal.possible(screen)
 
 

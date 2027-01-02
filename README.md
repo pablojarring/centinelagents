@@ -4,7 +4,7 @@
 
 **`cd` into any project. Type `centinel`. Watch the agents work on it.**
 
-![A terminal. At the top, two tiny crows, one with a red eye and one with a blue eye, hop and dance. Below, a line for each agent with what it is doing and what it found](docs/crows.gif)
+![A terminal. At the top, two white pixel crows, one with a red eye and one with a blue eye, fly and leave loose pixels behind. Below, a line for each agent with what it is doing and what it found](docs/crows.gif)
 
 An open-source security auditor for your terminal, made for people who test code that is theirs or that they are authorized to test. It reads your code, your infrastructure and your servers, finds vulnerabilities, tries to prove itself wrong, and proposes patches that it has already checked.
 
@@ -35,7 +35,7 @@ It does not change your code. When the audit ends it stays open: type the number
 
 Each line is an agent that is really running, with what it was given and what came out. Then come the results, one by one, and all of them are in `findings.json`.
 
-The crows are company. They chase bugs and dance while the agents work. Red hops when something stays open, and blue puts its sunglasses on when there is a patch that was checked again.
+The crows are company. They fly, argue and show off while the agents work. Red caws when something stays open and falls apart into pixels when its finding is refuted. Blue puts its sunglasses on when there is a patch that was checked again.
 
 The crows come out when a person is looking. In CI, in a pipe, with `NO_COLOR` or in a small window you get plain text and the usual exit codes. `centinel --plain` turns them off, and `CENTINEL_PLAIN=1` does it for good.
 
