@@ -249,6 +249,7 @@ def test_the_audit_checks_the_packages_without_trivy(online, tmp_path, monkeypat
     (tmp_path / "app.py").write_text("import shop_lib\n")
     state = swarm.audit(tmp_path)
     assert [c.cve for c in state["cves"]] == ["CVE-2026-1"] and "1 package compared with OSV PyPI" in state["report"]
+    assert state["cves"][0].used_in == ["app.py:1"] and "| `app.py:1` |" in state["report"]
     assert not any("Trivy" in g for g in state["gaps"])
 
 

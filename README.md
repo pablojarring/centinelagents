@@ -129,9 +129,10 @@ For container images you need [Trivy](https://trivy.dev) (or an existing report,
 
 **Pending:**
 
-- [ ] Find more than the model alone, with fewer false alarms: leave test code out of the findings, and explain each one for its own line
+- [ ] Find more than the model alone, with fewer false alarms: explain each finding for its own line
 - [ ] Repeat the comparison with more projects and several runs of each
-- [ ] Reachability analysis without a model: does the code really use the vulnerable function?
+- [x] Show where your code imports each vulnerable package (Python, JavaScript and Go)
+- [ ] Say if it reaches the vulnerable function, and not only the package
 - [ ] Cloud accounts (AWS, GCP, Azure) and live Kubernetes clusters
 - [ ] Post-quantum kit for Go, Java and Node
 - [ ] Semgrep rules as an additional source

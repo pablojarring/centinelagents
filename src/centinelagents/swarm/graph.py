@@ -25,7 +25,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 from typing_extensions import TypedDict
 
-from .. import deps, feed
+from .. import deps, feed, usage
 from ..enrich import enrich
 from ..fixer import FixError, open_pull_request
 from ..host import HostLLM
@@ -243,7 +243,7 @@ def dependencies_node(state: AuditState) -> AuditState:
         parsed = []
         gaps.append(f"Trivy could not analyze the project ({_failure(exc)}).")
     found, warnings = enrich(feed.join(ours, parsed), offline=state.get("offline", False))
-    return {"cves": remediate_all(score_all(found)), "warnings": warnings, "gaps": gaps}
+    return {"cves": usage.locate(remediate_all(score_all(found)), state["files"].values()), "warnings": warnings, "gaps": gaps}
 
 
 def specialist_node(state: AuditState) -> AuditState:

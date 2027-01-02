@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from ..feed import Check
 from ..models import Finding
+from ..usage import describe, imported
 from ..report import _md_escape, count
 from . import network
 from .catalog import ALGORITHMS, DEPRECATED_AFTER, DISALLOWED_AFTER
@@ -188,10 +189,12 @@ def build_audit_report(*, target: str, findings: list[CodeFinding], assets: list
         out += [f"| `{e.file}{f':{e.line}' if e.line else ''}` | {_md_escape(e.explanation)} | {e.risk.replace('_', ' ')} | {e.author} |" for e in edits] + [""]
 
     if cves:
-        out += ["## Dependency vulnerabilities", "", "| Priority | Vulnerability | Package | Installed | Fix | Published | Being exploited |", "|---|---|---|---|---|---|---|"]
-        out += [f"| {c.priority} | {c.cve} | {_code(c.package)} | {_md_escape(c.installed_version)} | {'remove it' if c.malicious else _md_escape(c.fixed_version or 'no fix')} | {c.published or '—'} | {'Yes' if c.in_kev else 'No'} |" for c in cves[:top]]
+        out += ["## Dependency vulnerabilities", "", "| Priority | Vulnerability | Package | Installed | Fix | Imported in | Published | Being exploited |", "|---|---|---|---|---|---|---|---|"]
+        out += [f"| {c.priority} | {c.cve} | {_code(c.package)} | {_md_escape(c.installed_version)} | {'remove it' if c.malicious else _md_escape(c.fixed_version or 'no fix')} | {_code(describe(c)) if imported(c) else describe(c)} | {c.published or '—'} | {'Yes' if c.in_kev else 'No'} |" for c in cves[:top]]
         out += [""] + _more(len(cves), top)
         out += [x for c in cves if c.malicious for x in ("", f"**{_md_escape(c.package)} is a malicious package.** {_md_escape(c.remediation)}")]
+        if any(c.used_in and not imported(c) for c in cves):
+            out += ["", "Start with what your code imports. \"No import found\" does not mean safe: another package can use it, or it can be loaded by its name."]
         out += ["", "Details and automatic fix: `centinel scan`.", ""]
 
     used = [f for f in assets if f.crypto and not f.in_test]
