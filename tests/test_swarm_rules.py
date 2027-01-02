@@ -206,3 +206,48 @@ def test_inventory_skips_links_vendored_and_binary(tmp_path):
     assert [f.path for f in files] == ["ok.py"] and files[0].text == "x = 1\r\n"
     assert "bin.py" in {s.where for s in skipped}
     assert is_test_path("tests/a.py") and is_test_path("src/a.test.ts") and not is_test_path("src/attestation.py")
+
+
+@pytest.mark.parametrize("body, severity", [
+    # only fixed text: the values travel apart
+    ('marks = ", ".join("?" * len(ids))\n    c.execute(f"SELECT * FROM t WHERE id IN ({marks})", ids)', None),
+    ('c.execute("SELECT * FROM t WHERE id IN (%s)" % ",".join(["%s"] * len(ids)), ids)', None),
+    ('c.execute("SELECT * FROM t WHERE id IN ({})".format(", ".join("?" for _ in ids)), ids)', None),
+    ('c.execute(f"SELECT * FROM t LIMIT {int(n)}")', None),
+    # quoted names: still said, without alarm
+    ('c.execute("SELECT * FROM %s" % quote_name(n))', "LOW"),
+    ('t = ops.quote_name(n)\n    c.execute("SELECT * FROM " + t + " LIMIT 1")', "LOW"),
+    ('c.execute("SELECT %s FROM t" % ", ".join(quote_name(i) for i in ids))', "LOW"),
+    # anything else is as serious as always
+    ('c.execute("SELECT * FROM %s WHERE a = \'%s\'" % (quote_name(n), n))', "HIGH"),
+    ('c.execute("SELECT * FROM %s" % quote_name(request.args["t"]))', "HIGH"),
+    ('t = quote_name(n)\n    t += n\n    c.execute("SELECT * FROM %s" % t)', "HIGH"),
+    ('t = "a"\n    for t in ids:\n        c.execute("SELECT * FROM %s" % t)', "HIGH"),
+    ('if ids:\n        n = "a"\n    c.execute("SELECT * FROM %s" % n)', "HIGH"),
+    ('t = "a"\n    c.execute("SELECT * FROM %s" % ", ".join(t for t in ids))', "HIGH"),
+    ('c.execute("SELECT * FROM t WHERE a IN (%s)" % ", ".join(ids))', "HIGH"),
+    ('c.execute("SELECT * FROM t WHERE a = {a}".format(**ids))', "HIGH"),
+    ('c.execute("SELECT * FROM t WHERE a = %s" % (n * 2))', "HIGH"),
+    ('c.execute("SELECT * FROM t WHERE a = %s" % str(n))', "HIGH"),
+])
+def test_what_a_query_is_made_of(body, severity):
+    found = scan_file(SourceFile(path="a.py", lang="python", text=f"from flask import request\n\n\ndef f(c, n, ids, ops):\n    {body}\n"))
+    assert [f.severity for f in found if f.rule == "INJ-SQL"] == ([severity] if severity else [])
+
+
+@pytest.mark.parametrize("text, severity", [
+    ('def f(password_field_name="password1"):\n    pass', None),
+    ('password_field_name = "Zx81kQpLm92TtBvv"', "HIGH"),  # the name says one thing and the value another
+    ('password = "password12x"', "HIGH"),
+    ('def f():\n    """Like db://ana:Zx81kQpLm92@host/x"""', "LOW"),
+    ('def f():\n    """Connects."""\n    return "db://ana:Zx81kQpLm92@host/x"', "HIGH"),
+])
+def test_a_name_or_an_example_is_not_a_leaked_password(text, severity):
+    found = scan_file(SourceFile(path="a.py", lang="python", text=text))
+    assert [f.severity for f in found if f.rule == "SEC-PASSWORD"] == ([severity] if severity else [])
+    assert "Zx81" not in redact(text, "python") and not any("Zx81" in f.snippet for f in found)
+
+
+def test_a_token_in_the_documentation_is_as_serious_as_anywhere():
+    text = f'def f():\n    """Use ghp_{"a1B2" * 9}"""'
+    assert [f.severity for f in scan_file(SourceFile(path="a.py", lang="python", text=text))] == ["CRITICAL"]
