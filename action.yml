@@ -1,0 +1,34 @@
+name: CentinelAgents
+description: Audits the repository for vulnerabilities and post-quantum readiness, and leaves the results in SARIF
+branding: { icon: shield, color: blue }
+inputs:
+  path: { description: Folder to audit, default: "." }
+  out-dir: { description: Results folder, default: reports/audit }
+  fail-on: { description: "Fail from this priority up: P1, P2, P3, P4 or never", default: P1 }
+  max-llm: { description: Maximum number of calls to the model, default: "60" }
+  extras: { description: "Packages for your model, separated by commas: anthropic, openai, aws, google, ollama", default: "" }
+outputs:
+  sarif: { description: Path of the SARIF file, value: "${{ steps.audit.outputs.sarif }}" }
+  report: { description: Path of the report, value: "${{ steps.audit.outputs.report }}" }
+# The model is configured with the environment variables of the job: CENTINEL_MODEL, CENTINEL_BASE_URL, CENTINEL_PRIVATE_ONLY...
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env: { EXTRAS: "${{ inputs.extras }}" }
+      run: |
+        python3 -m venv "$RUNNER_TEMP/centinel"
+        "$RUNNER_TEMP/centinel/bin/pip" install -q "$GITHUB_ACTION_PATH${EXTRAS:+[$EXTRAS]}"
+    - id: audit
+      shell: bash
+      env:
+        TARGET: ${{ inputs.path }}
+        OUT: ${{ inputs.out-dir }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        MAX_LLM: ${{ inputs.max-llm }}
+      run: |
+        { echo "sarif=$OUT/results.sarif"; echo "report=$OUT/report.md"; } >> "$GITHUB_OUTPUT"
+        code=0
+        "$RUNNER_TEMP/centinel/bin/centinel" audit --out-dir "$OUT" --fail-on "$FAIL_ON" --max-llm "$MAX_LLM" -- "$TARGET" || code=$?
+        if [ -f "$OUT/report.md" ]; then head -c 900000 "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+        exit "$code"

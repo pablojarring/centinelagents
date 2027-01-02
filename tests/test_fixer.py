@@ -58,8 +58,8 @@ def test_plan_updates_manifests_and_skips_os_packages(repo):
     assert by_pkg["org.apache.logging.log4j:log4j-core"].new == "2.15.0"
     assert "requests==2.31.0  # http" in plan.new_contents["requirements.txt"]
     assert "<version>2.15.0</version>" in plan.new_contents["app/pom.xml"]
-    assert "<version>4.13.2</version>" in plan.new_contents["app/pom.xml"]  # junit intacto
-    assert not any("apt" in s for s in plan.skipped)  # apt no tiene corrección, no se intenta
+    assert "<version>4.13.2</version>" in plan.new_contents["app/pom.xml"]  # junit untouched
+    assert not any("apt" in s for s in plan.skipped)  # apt has no fix, so it is not attempted
 
 
 def test_npm_keeps_range_prefix(repo, tmp_path):
@@ -86,6 +86,22 @@ def test_apply_refuses_dirty_files(repo):
         apply_plan(plan_fixes(findings(), repo), repo)
 
 
+@pytest.mark.parametrize("own", [True, False])
+def test_commit_identity(repo, monkeypatch, own):
+    # Without a git identity (container, CI) the commit must work; with one, it is respected.
+    for var in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+    git(repo, "config", "user.useConfigOnly", "true")
+    if own:
+        git(repo, "config", "user.name", "Ana")
+        git(repo, "config", "user.email", "ana@example.com")
+    apply_plan(plan_fixes(findings(), repo), repo, branch="centinel/test")
+    log = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%an|%cn"], capture_output=True, text=True)
+    assert log.stdout.strip() == ("Ana|Ana" if own else "CentinelAgents|CentinelAgents")
+
+
 def test_graph_fix_and_pr(monkeypatch, repo):
     monkeypatch.setattr(graph_mod, "enrich", lambda fs, offline=False: (apply_enrichment(fs, {}, {}), []))
     monkeypatch.setattr(graph_mod, "get_llm", lambda: None)
@@ -101,4 +117,4 @@ def test_graph_fix_and_pr(monkeypatch, repo):
     )
     assert state["fix_result"]["pr_url"].endswith("/pull/1")
     assert "CVE-2021-44228" in opened["body"] and "fix(deps)" in opened["title"]
-    assert "Correcciones aplicadas por el agente" in state["report"]
+    assert "Fixes applied by the agent" in state["report"]

@@ -5,10 +5,36 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: pytest -q
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        id: centinel
+        with: { fail-on: P1, max-llm: "0" }
+      - run: test -s "$SARIF"
+        env: { SARIF: "${{ steps.centinel.outputs.sarif }}" }
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -q -t centinel .
+      # With the same restrictions as deploy/kubernetes.yml
+      - run: |
+          mkdir results && chmod 777 results
+          printf 'targets: [{name: self, source: /code}]\ndefaults: {offline: true}\n' > inventory.yml
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000 --tmpfs /tmp \
+            -v "$PWD:/code:ro" -v "$PWD/results:/results" centinel fleet /code/inventory.yml --out-dir /results --fail-on never
+          test -s results/fleet.md

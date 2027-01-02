@@ -1,0 +1,23 @@
+# What `centinel fleet` reviews. Keep it in a repository of its own, so that adding a system goes through a review.
+defaults:
+  max_llm: 60          # ceiling of calls to the model for each target
+  data_years: 10       # years the data must stay secret; it decides the order of the post-quantum migration
+
+targets:
+  - name: payments-api
+    source: https://git.example.com/payments/api.git    # git uses your own credentials; do not put passwords here
+    ref: main
+    owner: Payments
+    data_years: 25
+
+  - name: core-ledger
+    source: ssh://git@git.example.com/core/ledger.git
+    owner: Core
+    rules_only: true   # its code is never sent to a model
+
+  - name: dmz
+    owner: Infrastructure
+    systems:           # reviewed together, to see the paths between them
+      - ssh://centinel@web1.example.com
+      - ssh://centinel@db1.example.com
+      - tls://www.example.com:443

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "centinelagents"
-version = "0.1.0"
-description = "Agentes de IA para el triage de vulnerabilidades"
+version = "0.6.0"
+description = "AI agent swarm that audits code, prioritizes vulnerabilities and prepares the post-quantum migration"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Pablo Jarrín" }]
@@ -17,12 +17,18 @@ dependencies = [
   "httpx>=0.27",
   "typer>=0.12",
   "packaging>=23",
+  "pyyaml>=6",
 ]
 
 [project.optional-dependencies]
 anthropic = ["langchain-anthropic"]
-openai = ["langchain-openai"]
-dev = ["pytest"]
+openai = ["langchain-openai"]  # also vLLM, LiteLLM and other gateways
+aws = ["langchain-aws"]
+google = ["langchain-google-vertexai[anthropic]"]
+azure = ["langchain-openai"]
+ollama = ["langchain-ollama"]
+pqc = ["cryptography>=48"]
+dev = ["pytest", "cryptography>=48"]
 
 [project.scripts]
 centinel = "centinelagents.cli:app"
