@@ -220,10 +220,69 @@ class _Visitor(ast.NodeVisitor):
             return isinstance(n, ast.Call) and self.name(n.func) == "bytes" and all(isinstance(a, ast.Constant) for a in n.args) and bool(n.args)
         return node is not None and literal(node)
 
-    def sql_parts(self, node: ast.expr, depth: int = 0) -> set[str]:
-        """What a query is made of: `fixed` text, `quoted` names, or `open` to anything. In doubt, it is open."""
+    def local(self, name: str) -> bool:
+        """The name belongs to the function that is being read, in any way: a parameter, a loop, an `except`..."""
+        if not self.bodies:
+            return False
+        return any(name in (getattr(n, "arg", None), getattr(n, "name", None), getattr(n, "rest", None)) or isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+                   for n in ast.walk(self.bodies[-1]) if not isinstance(n, ast.keyword))
+
+    def settled(self, node: ast.Name) -> list[ast.expr] | None:
+        """All the values that a local name can have, or None if something else can change it: in doubt, it can."""
+        if not self.bodies or node.id not in self.scopes[-1]:
+            return None
+        values, written, read = self.scopes[-1][node.id], 0, 0
+        for n in ast.walk(self.bodies[-1]):
+            if isinstance(n, ast.Name) and n.id == node.id:
+                read += isinstance(n.ctx, ast.Load)
+                written += not isinstance(n.ctx, ast.Load)
+            elif not isinstance(n, ast.keyword) and node.id in (getattr(n, "arg", None), getattr(n, "name", None), getattr(n, "rest", None)):
+                return None  # a parameter, an `except ... as`, a `case`
+            elif isinstance(n, (ast.Global, ast.Nonlocal)) and node.id in n.names:
+                return None
+        # A text never changes, but a list can be filled from any other place where its name is used.
+        fillable = any(not isinstance(v, (ast.Constant, ast.JoinedStr, ast.BinOp, ast.Call))
+                       or isinstance(v, ast.BinOp) and not isinstance(v.op, ast.Mod) and any(isinstance(n, (ast.List, ast.ListComp)) for n in ast.walk(v)) for v in values)
+        if written != len(values) or fillable and read > 1:
+            return None
+        return values
+
+    def from_file(self, node: ast.expr, depth: int = 0) -> bool:
+        """It is the content of a file of this machine, whose path does not seem to be chosen by a user."""
+        if depth > 6:
+            return False
+        if isinstance(node, ast.Name):
+            values = self.settled(node)
+            return bool(values) and all(self.from_file(v, depth + 1) for v in values)
+        if not isinstance(node, ast.Call):
+            return False
+        full = self.name(node.func)
+        if full in {"open", "io.open", "gzip.open"} and node.args:
+            path = node.args[0]
+            return not self.from_request(path) and (not self.modules & _WEB or self.text_parts(path) == {"fixed"})
+        if full in {"compile", "zlib.decompress", "gzip.decompress", "bz2.decompress"} and node.args:
+            return self.from_file(node.args[0], depth + 1)
+        return isinstance(node.func, ast.Attribute) and node.func.attr == "read" and self.from_file(node.func.value, depth + 1)
+
+    def compiled(self, node: ast.expr) -> bool:
+        """A parameter declared as code that is already compiled: the text was somewhere else."""
+        args = self.bodies[-1].args if self.bodies else None
+        return isinstance(node, ast.Name) and args is not None and any(
+            a.arg == node.id and a.annotation is not None and self.name(a.annotation) in {"CodeType", "types.CodeType"} for a in [*args.posonlyargs, *args.args, *args.kwonlyargs])
+
+    def grade(self, rule: str, node: ast.Call, source: ast.expr | None) -> None:
+        """Code and pickles are HIGH unless it can be seen that they do not come from outside."""
+        if source is not None and self.from_file(source):
+            self.add(rule, node, severity="MEDIUM", note="Here it comes from a file of this machine: what matters is who can write that file.")
+        elif rule == "INJ-EVAL" and source is not None and self.compiled(source):
+            self.add(rule, node, severity="MEDIUM", note="Here the code arrives already compiled: check where its text comes from.")
+        else:
+            self.add(rule, node)
+
+    def text_parts(self, node: ast.expr, depth: int = 0) -> set[str]:
+        """What a text is made of: `fixed` text, `quoted` names, or `open` to anything. In doubt, it is open."""
         def all_of(nodes) -> set[str]:
-            return set().union({"fixed"}, *(self.sql_parts(n, depth + 1) for n in nodes))
+            return set().union({"fixed"}, *(self.text_parts(n, depth + 1) for n in nodes))
 
         if depth > 12:
             return {"open"}
@@ -241,14 +300,14 @@ class _Visitor(ast.NodeVisitor):
             return all_of((node.left, node.right))
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):  # "?, " * len(ids)
             text = next((side for side in (node.left, node.right) if isinstance(side, ast.List) or isinstance(side, ast.Constant) and isinstance(side.value, str)), None)
-            return self.sql_parts(text, depth + 1) if text else {"open"}
+            return self.text_parts(text, depth + 1) if text else {"open"}
+        if isinstance(node, ast.IfExp):
+            return all_of((node.body, node.orelse))
         if isinstance(node, ast.Name):
-            if node.id.isupper():
-                return {"fixed"}
-            values = self.values(node)
-            # Only if each time that it is written in this function is an assignment that was seen: not a parameter, a loop or a `+=`.
-            written = sum(isinstance(n, ast.Name) and n.id == node.id and not isinstance(n.ctx, ast.Load) for n in ast.walk(self.bodies[-1])) if self.bodies else 0
-            return all_of(values) if node.id in self.scopes[-1] and node.id not in self.params[-1] and written == len(values) else {"open"}
+            values = self.settled(node)
+            if values is None:
+                return {"fixed"} if node.id.isupper() and not self.local(node.id) else {"open"}
+            return all_of(values)
         if isinstance(node, ast.Call):
             attr = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
             if isinstance(node.func, ast.Name) and attr in {"int", "len"}:
@@ -298,6 +357,14 @@ class _Visitor(ast.NodeVisitor):
         self.scopes.pop()
 
     visit_FunctionDef = visit_AsyncFunctionDef = _function
+
+    def _with(self, node) -> None:
+        for item in node.items:
+            if isinstance(item.optional_vars, ast.Name):
+                self.scopes[-1].setdefault(item.optional_vars.id, []).append(item.context_expr)
+        self.generic_visit(node)
+
+    visit_With = visit_AsyncWith = _with
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
@@ -477,7 +544,7 @@ class _Visitor(ast.NodeVisitor):
         first = node.args[0] if node.args else None
         if attr in {"execute", "executemany", "executescript", "raw", "text"} and first is not None:
             text = self.dynamic(first)
-            parts = self.sql_parts(first) if text and _SQL.match(text) else set()
+            parts = self.text_parts(first) if text and _SQL.match(text) else set()
             if parts and ("open" in parts or self.from_request(first)):
                 self.add("INJ-SQL", node)
             elif "quoted" in parts:
@@ -489,11 +556,11 @@ class _Visitor(ast.NodeVisitor):
             if shell and not self._constant(first):
                 self.add("INJ-CMD", node)
         elif full in {"eval", "exec"} and first is not None and not self._constant(first):
-            self.add("INJ-EVAL", node)
+            self.grade("INJ-EVAL", node, first)
         elif full in _PICKLE:
             # pickle.loads(pickle.dumps(x)) is a local copy: there is no external data.
             if not (isinstance(first, ast.Call) and self.name(first.func).endswith(".dumps")):
-                self.add("INJ-DESER", node)
+                self.grade("INJ-DESER", node, first)
         elif full in {"yaml.load", "yaml.load_all"}:
             loader = _kw(node, "Loader") or (node.args[1] if len(node.args) > 1 else None)
             name = self.name(loader) if loader is not None else ""
@@ -502,7 +569,7 @@ class _Visitor(ast.NodeVisitor):
         elif full in {"yaml.unsafe_load", "yaml.full_load"}:
             self.add("INJ-YAML", node, severity="MEDIUM" if attr == "full_load" else None)
         elif (full in _TEMPLATES or attr == "from_string" and self.modules & {"jinja2", "flask", "django", "mako"}) and first is not None and (
-                self.dynamic(first) is not None or self.from_request(first)):
+                self.dynamic(first) is not None and "open" in self.text_parts(first) or self.from_request(first)):
             sandbox = any(name.startswith("jinja2.sandbox") for name in self.imports.values())
             self.add("INJ-TEMPLATE", node, severity="MEDIUM" if sandbox else "CRITICAL" if self.from_request(first) else None)
         elif attr == "extractall" and "tarfile" in self.modules and _kw(node, "filter") is None and "zipfile" not in self.modules:
