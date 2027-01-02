@@ -143,11 +143,11 @@ def test_the_crows_are_small_dark_and_never_leave_the_scene():
     poses = set()
     for frame in everything():
         picture = terminal.paint(frame)
-        assert len(picture) == art.HEIGHT == 8 and {len(row) for row in picture} == {art.WIDTH}
+        assert len(picture) == art.HEIGHT == 12 and {len(row) for row in picture} == {art.WIDTH}
         for crow in frame.crows:
             poses.add(crow.pose)
             own = {colour for _, _, colour in art.sprite(crow.team, crow.pose)}
-            assert {art.BODY, art.BEAK} <= own <= {art.BODY, art.BEAK, art.EYES[crow.team]}
+            assert {art.BODY, art.EDGE, art.BEAK} <= own <= {art.BODY, art.EDGE, art.BEAK, art.EYES[crow.team]}
     assert poses == set(art.POSES)  # and no drawing is left unused
 
 

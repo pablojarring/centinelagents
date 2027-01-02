@@ -27,9 +27,10 @@ NAMES = 15  # room for the name of each agent
 def paint(frame: Frame) -> list[list[str]]:
     """The colour of each pixel. Empty is the background of the terminal."""
     picture = [[""] * WIDTH for _ in range(HEIGHT)]
-    dots = [(x + HOME[crow.team] + (crow.x if crow.team == "red" else -crow.x), y + 1 - crow.up, colour) for crow in frame.crows for x, y, colour in sprite(crow.team, crow.pose)]
+    dots = [(x + HOME[crow.team] + (crow.x if crow.team == "red" else -crow.x), y - crow.up, colour) for crow in frame.crows for x, y, colour in sprite(crow.team, crow.pose)]
     for x, y, colour in [*dots, *frame.dots]:
-        picture[y][x] = colour
+        if 0 <= x < WIDTH and 0 <= y < HEIGHT:
+            picture[y][x] = colour
     return picture
 
 
@@ -92,7 +93,7 @@ class Terminal:
         if cell_len(f"{found} open  {patched} patched  {duds} refuted") > room:
             score.pop()
         said = ["\x1b[1mcentinel\x1b[0m " + __version__, *(f"\x1b[2m{_cut(text, room)}{_END}" for text in self.about), *[""] * (2 - len(self.about)), "  ".join(score) if any(frame.score) else ""]
-        scene = [f"{line}  {text}" for line, text in zip(self.scene(frame), said)]
+        scene = [f"{line}  {text}" for line, text in zip(self.scene(frame), said + [""] * HEIGHT)]
         return [*scene, "", *steps, *[""] * (self.room - len(steps)), "", f"  \x1b[2m{hint}{_END}" if hint else ""]
 
     def draw(self, frame: Frame, hint: str = "ctrl+c to skip") -> None:
