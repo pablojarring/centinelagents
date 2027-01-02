@@ -11,6 +11,7 @@ from typing import Optional
 
 import typer
 
+from . import __version__
 from .graph import build_graph
 from .llm import ModelError, configured, get_llm, private_only, try_model
 from .report import count
@@ -19,12 +20,18 @@ from .scanner import ScannerError
 app = typer.Typer(help="CentinelAgents: AI agents that audit code and triage vulnerabilities.", invoke_without_command=True)
 
 
-_PLAIN = typer.Option(False, "--plain", help="Only text, without the ravens. It is automatic in CI and in pipes.")
+_PLAIN = typer.Option(False, "--plain", help="Only text, without the crows. It is automatic in CI and in pipes.")
+
+
+def _version(asked: bool) -> None:
+    if asked:
+        typer.echo(f"centinel {__version__}")
+        raise typer.Exit()
 
 
 @app.callback()
-def main(ctx: typer.Context, plain: bool = _PLAIN) -> None:
-    """Checks the folder you are in for flaws, while two ravens, red and blue, fight over what it finds.
+def main(ctx: typer.Context, plain: bool = _PLAIN, version: bool = typer.Option(False, "--version", callback=_version, is_eager=True, help="Shows the version.")) -> None:
+    """Checks the folder you are in for flaws, and shows each agent at work.
 
     It reads your code and does not change it. The results are left in reports/audit/.
     """
@@ -199,7 +206,7 @@ def _review(target: Path | None, out_dir: Path, fail_on: str, mosca: tuple[int, 
 
 
 def _watch(work, project: str) -> dict:
-    """The audit with the ravens on the screen."""
+    """The audit with the agents and the crows on the screen."""
     from .crows.story import clean, tell
     from .crows.terminal import watch
 

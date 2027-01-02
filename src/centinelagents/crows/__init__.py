@@ -1,6 +1,5 @@
-"""Red against blue: the audit told by two ravens.
+"""Two small crows, red and blue, that keep you company while the agents work.
 
-Red flies at the code with each finding, and blue goes out to meet it with what the audit could really do about it. Nothing is
-made up: every flight is in `findings.json`, and the code is never attacked. `story` decides what happens, `stage` animates it
-and `terminal` draws it with the figures of `art`.
+They are only company: what is said beside them comes from the audit, and every result is in `findings.json`. `story` decides
+what is told, `stage` moves the crows, `art` has their pixels and `terminal` draws everything.
 """

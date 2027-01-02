@@ -6,6 +6,7 @@ with comments blanked out, so a commented-out example does not count as a findin
 
 from __future__ import annotations
 
+import ast
 import math
 import re
 from collections import Counter
@@ -639,8 +640,27 @@ def redact_message(text: str) -> str:
     return _IN_MESSAGE.sub(lambda m: m.group(1) + ("[REDACTED]" if re.search(r"\d", m.group(2)) else m.group(2)), redact(text))
 
 
+# password_field_name="password1": the name of something, not its value.
+_NAMES_IT = re.compile(r"(?i)_(?:name|field|label|column|header)['\"]?\s*(?::\s*\w+\s*)?(?:=>|:=|[:=])\s*['\"]$")
+
+
+def _documentation(sf: SourceFile) -> set[int]:
+    """Lines of the docstrings of a Python file."""
+    try:
+        tree = ast.parse(sf.text) if sf.lang == "python" else None
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+    lines: set[int] = set()
+    for node in ast.walk(tree) if tree else ():
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and ast.get_docstring(node, clean=False) is not None:
+            lines.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
+    return lines
+
+
 def scan_secrets(sf: SourceFile) -> Iterator[CodeFinding]:
-    for rule, start, _ in find_secrets(sf.text, sf.lang):
+    secrets = find_secrets(sf.text, sf.lang)
+    docs = _documentation(sf) if any(rule == "SEC-PASSWORD" for rule, _, _ in secrets) else set()
+    for rule, start, stop in secrets:
         line = _line(sf.text, start)
         begin = sf.text.rfind("\n", 0, start) + 1
         end = sf.text.find("\n", start)
@@ -648,6 +668,11 @@ def scan_secrets(sf: SourceFile) -> Iterator[CodeFinding]:
         snippet = "PEM private key [REDACTED]" if rule == "SEC-KEY" else redact(raw, sf.lang).strip()[:240]
         if rule != "SEC-KEY" and "[REDACTED]" not in snippet:
             snippet = "[REDACTED]"
+        if rule == "SEC-PASSWORD" and _NAMES_IT.search(sf.text[begin:start]) and re.fullmatch(r"[A-Za-z][A-Za-z_-]*\d?", sf.text[start:stop]):
+            continue
+        if rule == "SEC-PASSWORD" and line in docs:
+            yield make(rule, sf, line, snippet=snippet, severity="LOW", confidence=0.4, note="It is in the documentation, so it may be an example: check that it is not a real one.")
+            continue
         yield make(rule, sf, line, snippet=snippet)
 
 

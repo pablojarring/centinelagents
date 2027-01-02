@@ -1,4 +1,4 @@
-"""Turns the results of an audit into a fight. Everything said here comes from them."""
+"""Turns the results of an audit into something to watch. Everything said here comes from them."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 
 from ..report import count
 
-MAX_DUELS = 7
+MAX_ACTS = 7
 
 
 def clean(text: object, limit: int = 120) -> str:
@@ -30,7 +30,7 @@ class Step:
 
 
 @dataclass(frozen=True)
-class Duel:
+class Act:
     outcome: str  # patched, dud, open
     red: str  # what was found, and where
     blue: str  # the answer
@@ -47,7 +47,7 @@ class Duel:
 class Story:
     project: str
     files: int
-    duels: list[Duel] = field(default_factory=list)
+    acts: list[Act] = field(default_factory=list)
     patched: int = 0
     open: int = 0
     duds: int = 0
@@ -81,7 +81,7 @@ def tell(state: dict, project: str) -> Story:
         where = f"{first.file}:{first.line}" + (f" and {more} more" if more else "")
         answer = ("Patch ready and checked again: changes.patch" if done else "A skeptic doubts it, but could not rule it out. Review it by hand." if disputed
                   else first.remediation or "No automatic patch: see the report.")
-        acts.append((priority, done, Duel("patched" if done else "open", clean(f"{first.title} · {where}", 110), clean(answer, 150), len(group))))
+        acts.append((priority, done, Act("patched" if done else "open", clean(f"{first.title} · {where}", 110), clean(answer, 150), len(group))))
     by_package: dict[str, list] = {}
     for c in state.get("cves", []):
         by_package.setdefault(c.package, []).append(c)
@@ -89,20 +89,20 @@ def tell(state: dict, project: str) -> Story:
         worst = min(group, key=lambda c: c.priority)
         name = clean(f"{package} {worst.installed_version}", 60)
         red = f"{name} is a malicious package" if worst.malicious else f"{name}: {count(len(group), 'known vulnerability', 'known vulnerabilities')}, such as {worst.cve}" + (", used in real attacks" if any(c.in_kev for c in group) else "")
-        acts.append((worst.priority, False, Duel("open", clean(red, 110), clean(worst.remediation or "No fixed version yet: see the report.", 150), len(group))))
+        acts.append((worst.priority, False, Act("open", clean(red, 110), clean(worst.remediation or "No fixed version yet: see the report.", 150), len(group))))
     for r in state.get("rejected", []):
         if r.reason.startswith("refuted by the skeptic") or r.reason == "the quoted line does not exist in the file":
-            acts.append(("P9", True, Duel("dud", clean(f"{r.what} · {r.where}", 110), clean(r.reason[:1].upper() + r.reason[1:], 150))))
+            acts.append(("P9", True, Act("dud", clean(f"{r.what} · {r.where}", 110), clean(r.reason[:1].upper() + r.reason[1:], 150))))
     tally = Counter()
-    for _, _, duel in acts:
-        tally[duel.outcome] += duel.times
+    for _, _, act in acts:
+        tally[act.outcome] += act.times
     story.patched, story.open, story.duds = tally["patched"], tally["open"], tally["dud"]
     acts.sort(key=lambda a: a[0])
-    chosen = acts[:MAX_DUELS]
-    for outcome in ("patched", "dud"):  # the fight is not only bad news: blue also gets a turn if it earned one
+    chosen = acts[:MAX_ACTS]
+    for outcome in ("patched", "dud"):  # it is not only bad news: what went well also gets a turn
         if not any(a[2].outcome == outcome for a in chosen) and (extra := next((a for a in acts if a[2].outcome == outcome), None)):
-            chosen = [*chosen[:MAX_DUELS - 1], extra]
-    story.duels = [d for _, _, d in chosen]
+            chosen = [*chosen[:MAX_ACTS - 1], extra]
+    story.acts = [d for _, _, d in chosen]
     return story
 
 

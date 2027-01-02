@@ -159,6 +159,7 @@ class _Visitor(ast.NodeVisitor):
         self.modules: set[str] = set()
         self.scopes: list[dict[str, list[ast.expr]]] = [{}]
         self.functions: list[str] = []
+        self.bodies: list[ast.AST] = []
         self.params: list[set[str]] = [set()]
         self.ai = bool(_AI_FILE.search(sf.text))
         self.authenticated = bool(AUTHENTICATED.search(sf.text))
@@ -219,6 +220,47 @@ class _Visitor(ast.NodeVisitor):
             return isinstance(n, ast.Call) and self.name(n.func) == "bytes" and all(isinstance(a, ast.Constant) for a in n.args) and bool(n.args)
         return node is not None and literal(node)
 
+    def sql_parts(self, node: ast.expr, depth: int = 0) -> set[str]:
+        """What a query is made of: `fixed` text, `quoted` names, or `open` to anything. In doubt, it is open."""
+        def all_of(nodes) -> set[str]:
+            return set().union({"fixed"}, *(self.sql_parts(n, depth + 1) for n in nodes))
+
+        if depth > 12:
+            return {"open"}
+        if isinstance(node, ast.Constant):
+            return {"fixed"}
+        if isinstance(node, ast.JoinedStr):
+            return all_of(v.value if isinstance(v, ast.FormattedValue) else v for v in node.values)
+        if isinstance(node, (ast.Tuple, ast.List)):
+            return all_of(node.elts)
+        if isinstance(node, (ast.GeneratorExp, ast.ListComp)):
+            return all_of([node.elt])
+        if isinstance(node, ast.Dict):
+            return all_of(node.values) if all(node.keys) else {"open"}
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+            return all_of((node.left, node.right))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):  # "?, " * len(ids)
+            text = next((side for side in (node.left, node.right) if isinstance(side, ast.List) or isinstance(side, ast.Constant) and isinstance(side.value, str)), None)
+            return self.sql_parts(text, depth + 1) if text else {"open"}
+        if isinstance(node, ast.Name):
+            if node.id.isupper():
+                return {"fixed"}
+            values = self.values(node)
+            # Only if each time that it is written in this function is an assignment that was seen: not a parameter, a loop or a `+=`.
+            written = sum(isinstance(n, ast.Name) and n.id == node.id and not isinstance(n.ctx, ast.Load) for n in ast.walk(self.bodies[-1])) if self.bodies else 0
+            return all_of(values) if node.id in self.scopes[-1] and node.id not in self.params[-1] and written == len(values) else {"open"}
+        if isinstance(node, ast.Call):
+            attr = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if isinstance(node.func, ast.Name) and attr in {"int", "len"}:
+                return {"fixed"}
+            if attr in {"quote_name", "quote_ident", "quote_identifier", "escape_identifier"}:
+                return {"quoted"}
+            if attr == "format" and isinstance(node.func, ast.Attribute):
+                return all_of([node.func.value, *node.args, *(k.value for k in node.keywords)]) if all(k.arg for k in node.keywords) else {"open"}
+            if attr == "join" and isinstance(node.func, ast.Attribute) and len(node.args) == 1:
+                return all_of((node.func.value, node.args[0]))
+        return {"open"}
+
     def from_request(self, node: ast.AST, depth: int = 0) -> bool:
         """The value comes from the HTTP request, directly or through local variables."""
         for n in ast.walk(node):
@@ -246,10 +288,12 @@ class _Visitor(ast.NodeVisitor):
     def _function(self, node) -> None:
         self.scopes.append({})
         self.functions.append(node.name)
+        self.bodies.append(node)
         a = node.args
         self.params.append({x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs]} - {"self", "cls"})
         self.generic_visit(node)
         self.params.pop()
+        self.bodies.pop()
         self.functions.pop()
         self.scopes.pop()
 
@@ -433,8 +477,11 @@ class _Visitor(ast.NodeVisitor):
         first = node.args[0] if node.args else None
         if attr in {"execute", "executemany", "executescript", "raw", "text"} and first is not None:
             text = self.dynamic(first)
-            if text and _SQL.match(text):
+            parts = self.sql_parts(first) if text and _SQL.match(text) else set()
+            if parts and ("open" in parts or self.from_request(first)):
                 self.add("INJ-SQL", node)
+            elif "quoted" in parts:
+                self.add("INJ-SQL", node, severity="LOW", confidence=0.4, note="Here only names of tables or columns are inserted, and they are quoted: check that a user cannot choose them.")
         if full in {"os.system", "os.popen"} and first is not None and not self._constant(first):
             self.add("INJ-CMD", node)
         elif full in _SUBPROCESS and first is not None:

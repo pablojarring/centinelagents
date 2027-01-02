@@ -1,4 +1,4 @@
-"""Draws the frames in the terminal, in the middle of the text: each character is four dots, in two colours."""
+"""Draws the frames in the terminal, in the middle of the text: each character is two pixels, one above the other."""
 
 from __future__ import annotations
 
@@ -8,60 +8,31 @@ import os
 import queue
 import shutil
 import sys
+import textwrap
 import threading
 import time
 from collections.abc import Callable
 from functools import lru_cache
+from itertools import zip_longest
 
 from rich.cells import cell_len, set_cell_size
 
 from .. import __version__
-from .art import EYES, FLASH, GLOW, HEIGHT, backdrop, noise, sprite
-from .stage import FPS, Frame, perform, prowl
+from .art import EYES, HEIGHT, INK, WIDTH, sprite
+from .stage import FPS, HOME, Frame, idle, perform
 from .story import Step, Story, finished, started
 
 _END = "\x1b[0m"
 NAMES = 15  # room for the name of each agent
 
 
-def paint(frame: Frame, scale: float = .5) -> list[list[str]]:
-    """The colour of each dot."""
-    picture = [list(row) for row in backdrop(scale)]
-    wide, high = len(picture[0]), len(picture)
-    for figure in frame.figures:
-        left, top, spread = round(figure.x * scale), round(figure.y * scale / 2), figure.spread
-        for x, y, colour in sprite(figure.name, scale, figure.flipped):
-            px, py = left + x, top + y
-            if spread > 0:  # it comes apart
-                if noise(x, y, 11) < spread * 1.1 - .1:
-                    continue
-                px += round((noise(x, y, 12) - .5) * 60 * spread * scale)
-                py += round((noise(x, y, 13) - .6) * 24 * spread * scale)
-            if 0 <= px < wide and 0 <= py < high:
-                picture[py][px] = colour
-    for x, y in frame.sparks:
-        px, py = round(x * scale), round(y * scale / 2)
-        if 0 <= px < wide and 0 <= py < high:
-            picture[py][px] = GLOW
-    if frame.flash:
-        return [[FLASH.get(colour, colour) for colour in row] for row in picture]
+def paint(frame: Frame) -> list[list[str]]:
+    """The colour of each pixel. Empty is the background of the terminal."""
+    picture = [[""] * WIDTH for _ in range(HEIGHT)]
+    for crow in frame.crows:
+        for x, y, colour in sprite(crow.team, crow.pose, crow.gone):
+            picture[y][x + HOME[crow.team]] = colour
     return picture
-
-
-@lru_cache(maxsize=65536)
-def _cell(dots: tuple[str, str, str, str]) -> tuple[str, str, str]:
-    """(front, back, character) for the four dots of a character. With more than two colours, the two most different ones stay."""
-    first = dots[0]
-    if dots[1] == first and dots[2] == first and dots[3] == first:
-        return first, first, " "
-    values = {c: [int(c[i:i + 2], 16) for i in (1, 3, 5)] for c in dots}
-
-    def far(a: str, b: str) -> int:
-        return sum((p - q) ** 2 for p, q in zip(values[a], values[b]))
-
-    front, back = max(((a, b) for a in dots for b in dots), key=lambda pair: far(*pair))
-    lit = sum(bit for bit, colour in zip((1, 2, 4, 8), dots) if far(colour, front) < far(colour, back))
-    return front, back, " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█"[lit]
 
 
 def _cut(text: str, width: int) -> str:
@@ -71,17 +42,17 @@ def _cut(text: str, width: int) -> str:
 
 class Terminal:
     def __init__(self, out=None, size: tuple[int, int] | None = None, full_colour: bool | None = None, about: tuple[str, ...] = ()):
-        self.about = about  # beside the picture
+        self.about = about  # beside the crows
         self.out = out or sys.stdout
         self.columns, lines = size or shutil.get_terminal_size()
-        self.rows = 10 if lines >= 34 else 8  # small: the work of the agents is what matters
-        self.scale = self.rows * 4 / HEIGHT
-        self.room = min(18, lines - self.rows - 5)  # lines for what the agents do
+        self.room = min(18, lines - HEIGHT // 2 - 5)  # lines for what the agents do
         self.full = full_colour if full_colour is not None else os.getenv("COLORTERM", "") in {"truecolor", "24bit"} or "WT_SESSION" in os.environ
         self.shown: list[str] = []
         self.code = lru_cache(maxsize=None)(self._code)
 
     def _code(self, colour: str, back: bool = False) -> str:
+        if colour == INK:
+            return ""
         r, g, b = rgb = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
         kind = 48 if back else 38
         if self.full:
@@ -93,19 +64,18 @@ class Terminal:
         return f"\x1b[{kind};5;{16 + 36 * cube[0] + 6 * cube[1] + cube[2] if far[0] <= far[1] else 232 + grey}m"
 
     def scene(self, frame: Frame) -> list[str]:
-        picture, out = paint(frame, self.scale), []
+        picture, out = paint(frame), []
         for upper, lower in zip(picture[::2], picture[1::2]):
-            line, front, back = ["  "], "", ""
-            for dots in zip(upper[::2], upper[1::2], lower[::2], lower[1::2]):
-                new_front, new_back, letter = _cell(dots)
-                if new_back != back:
-                    line.append(self.code(new_back, True))
-                    back = new_back
-                if letter != " " and new_front != front:
-                    line.append(self.code(new_front))
-                    front = new_front
-                line.append(letter)
-            out.append("".join(line) + _END)
+            line = "  "
+            for above, below in zip(upper, lower):
+                if not above and not below:
+                    line += " "
+                elif above and below and above != below:  # the ink has no number, so it can only be the letter and not what is behind
+                    letter, behind, half = (below, above, "▄") if below == INK else (above, below, "▀")
+                    line += f"{self.code(letter)}{self.code(behind, True)}{half}{_END}"
+                else:
+                    line += f"{self.code(above or below)}{'█' if above == below else '▀' if above else '▄'}{_END}"
+            out.append(line)
         return out
 
     def _step(self, step: Step, beat: int) -> str:
@@ -122,9 +92,13 @@ class Terminal:
         log = sorted(frame.log, key=lambda step: step.running)[-self.room:]
         steps = [self._step(step, self.beat // 2) for step in log]
         found, patched, duds = frame.score
-        score = [f"{self.code(EYES['red'])}{found} open{_END}", f"{self.code(EYES['blue'])}{patched} patched{_END}", f"{duds} refuted"] if any(frame.score) else []
-        said = ["", "\x1b[1mcentinel\x1b[0m " + __version__, *(f"\x1b[2m{_cut(text, self.columns - self.rows * 4 - 6)}{_END}" for text in self.about), "", *score]
-        scene = [f"{line}  {text}" for line, text in zip(self.scene(frame), said + [""] * self.rows)]
+        score = [f"{self.code(EYES['red'])}{found} open{_END}", f"{self.code(EYES['blue'])}{patched} patched{_END}", f"{duds} refuted"]
+        room = self.columns - WIDTH - 4
+        if cell_len(f"{found} open  {patched} patched  {duds} refuted") > room:
+            score.pop()
+        about = [_cut(line, room) for text in self.about for line in textwrap.wrap(text, room)][:HEIGHT // 2 - 4]
+        said = ["", "\x1b[1mcentinel\x1b[0m " + __version__, *(f"\x1b[2m{line}{_END}" for line in about), "", "  ".join(score) if any(frame.score) else ""]
+        scene = [f"{line}  {text}" for line, text in zip_longest(self.scene(frame), said, fillvalue="")]
         return [*scene, "", *steps, *[""] * (self.room - len(steps)), "", f"  \x1b[2m{hint}{_END}" if hint else ""]
 
     def draw(self, frame: Frame, hint: str = "ctrl+c to skip") -> None:
@@ -153,7 +127,7 @@ def possible(out=None) -> bool:
     if os.getenv("CI") or os.getenv("NO_COLOR") or os.getenv("CENTINEL_PLAIN") or os.getenv("TERM", "dumb") == "dumb" or not out.isatty():
         return False
     size = shutil.get_terminal_size()
-    return "utf" in (getattr(out, "encoding", "") or "").lower() and size.columns >= 60 and size.lines >= 24
+    return "utf" in (getattr(out, "encoding", "") or "").lower() and size.columns >= 70 and size.lines >= 24
 
 
 def _play(screen: Terminal, story: Story) -> None:
@@ -171,10 +145,8 @@ def _play(screen: Terminal, story: Story) -> None:
     screen.draw(last, "")
 
 
-
-
 def watch(work: Callable[[Callable], dict], tell: Callable[[dict], Story], about: tuple[str, ...] = ()) -> dict:
-    """Runs the audit showing what each agent does, and then the fight with its result. Returns what `work` returned."""
+    """Runs the audit showing what each agent does, and then the results one by one. Returns what `work` returned."""
     news: queue.SimpleQueue = queue.SimpleQueue()
     result: dict = {}
 
@@ -197,7 +169,7 @@ def watch(work: Callable[[Callable], dict], tell: Callable[[dict], Story], about
                     steps[event["id"]] = started(event["name"], event["input"])
                 elif event["id"] in steps:
                     steps[event["id"]] = finished(steps[event["id"]], event["name"], event.get("result") or {})
-            frame = prowl(time.monotonic() - start)
+            frame = idle(time.monotonic() - start)
             frame.log = list(steps.values())
             screen.draw(frame, "ctrl+c to stop")
             frames += 1

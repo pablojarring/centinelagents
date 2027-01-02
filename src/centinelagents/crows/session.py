@@ -1,4 +1,4 @@
-"""After the fight, `centinel` stays open: you can ask about each finding without leaving the terminal."""
+"""After the audit, `centinel` stays open: you can ask about each finding without leaving the terminal."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import typer
 from .story import clean, tell
 from .terminal import replay
 
-_HELP = "number: details · more: the whole list · patch: the changes · replay: the fight · again: check again · quit"
+_HELP = "number: details · more: the whole list · patch: the changes · replay: watch it again · again: check again · quit"
 _COLOURS = {"P1": typer.colors.RED, "P2": typer.colors.YELLOW}
 
 
