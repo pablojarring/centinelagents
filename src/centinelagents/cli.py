@@ -11,6 +11,7 @@ from typing import Optional
 
 import typer
 
+from . import __version__
 from .graph import build_graph
 from .llm import ModelError, configured, get_llm, private_only, try_model
 from .report import count
@@ -22,8 +23,14 @@ app = typer.Typer(help="CentinelAgents: AI agents that audit code and triage vul
 _PLAIN = typer.Option(False, "--plain", help="Only text, without the ravens. It is automatic in CI and in pipes.")
 
 
+def _version(asked: bool) -> None:
+    if asked:
+        typer.echo(f"centinel {__version__}")
+        raise typer.Exit()
+
+
 @app.callback()
-def main(ctx: typer.Context, plain: bool = _PLAIN) -> None:
+def main(ctx: typer.Context, plain: bool = _PLAIN, version: bool = typer.Option(False, "--version", callback=_version, is_eager=True, help="Shows the version.")) -> None:
     """Checks the folder you are in for flaws, while two ravens, red and blue, fight over what it finds.
 
     It reads your code and does not change it. The results are left in reports/audit/.
